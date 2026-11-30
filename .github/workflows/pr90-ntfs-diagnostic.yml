@@ -1,0 +1,31 @@
+name: PR90 NTFS child markers and junctions
+on:
+  push:
+    branches: ['ci/pr90-ntfs-*']
+permissions:
+  contents: read
+jobs:
+  child-markers:
+    runs-on: windows-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - uses: actions/setup-dotnet@v4
+        with:
+          global-json-file: global.json
+      - name: Compare child markers and account identities on NTFS
+        shell: pwsh
+        run: |
+          $candidate = git rev-parse 'HEAD^'
+          git worktree add --detach "$env:RUNNER_TEMP/candidate" $candidate
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Write-Host "Product candidate $candidate"
+          $test = Join-Path $env:RUNNER_TEMP 'raw-marker-probe'
+          Copy-Item .github/pr90-oracle $test -Recurse
+          Copy-Item "$env:RUNNER_TEMP/candidate/src/Octopus.App/Services/LaunchPathIdentity.cs" $test
+          Copy-Item "$env:RUNNER_TEMP/candidate/global.json" $test
+          Set-Location $test
+          dotnet run --project oracle.csproj -c Release
