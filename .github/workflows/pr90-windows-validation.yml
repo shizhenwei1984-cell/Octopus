@@ -1,0 +1,54 @@
+name: PR90 native Windows validation
+on:
+  push:
+    branches: ['ci/pr90-win-*']
+permissions:
+  contents: read
+jobs:
+  validate:
+    runs-on: windows-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Materialize exact PR candidate
+        shell: pwsh
+        run: |
+          $sha = git rev-parse 'HEAD^'
+          git worktree add --detach "$env:RUNNER_TEMP/octopus-candidate" $sha
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          "Candidate $sha, runner $env:RUNNER_OS"
+          "SOURCE_DIR=$env:RUNNER_TEMP/octopus-candidate" >> $env:GITHUB_ENV
+      - uses: actions/setup-dotnet@v4
+        with:
+          global-json-file: global.json
+      - name: Compare real child path markers on NTFS
+        shell: pwsh
+        run: |
+          $oracle = Join-Path $env:RUNNER_TEMP 'pr90-oracle'
+          Copy-Item .github/pr90-path-oracle $oracle -Recurse
+          Copy-Item "$env:SOURCE_DIR/src/Octopus.App/Services/LaunchPathIdentity.cs" $oracle
+          Copy-Item "$env:SOURCE_DIR/global.json" $oracle
+          Set-Location $oracle
+          dotnet run --project oracle.csproj -c Release
+      - name: Build candidate
+        if: always() && !cancelled()
+        id: build
+        shell: pwsh
+        run: |
+          Set-Location $env:SOURCE_DIR
+          dotnet build Octopus.slnx -c Release
+      - name: Run focused account and Windows path tests
+        if: always() && !cancelled() && steps.build.outcome == 'success'
+        shell: pwsh
+        run: |
+          Set-Location $env:SOURCE_DIR
+          dotnet test tests/Octopus.App.Tests -c Release --no-build --filter "FullyQualifiedName~LaunchPathIdentityTests|FullyQualifiedName~CollabAccount" --logger "console;verbosity=normal"
+      - name: Run Windows solution tests
+        if: always() && !cancelled() && steps.build.outcome == 'success'
+        shell: pwsh
+        run: |
+          Set-Location $env:SOURCE_DIR
+          dotnet test Octopus.slnx -c Release --no-build
