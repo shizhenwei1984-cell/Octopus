@@ -1337,8 +1337,7 @@ public sealed class CollabAccountColdLaunchTests
 
         var definition = AppHost.Get<IAgentCatalog>().Find("claude")!;
         definition.Acp!.Mode = "native";
-        var receiver = WriteAuthEnvironmentReader(run.Root, "ordinary-reader");
-        run.Profile.Command = new ShellCommandBuilder().Quote(receiver, ShellKind.Posix);
+        var expectedExecutable = ConfigureAuthEnvironmentReceiver(run, "ordinary-reader");
 
         var item = new ProjectItem
         {
@@ -1354,7 +1353,7 @@ public sealed class CollabAccountColdLaunchTests
         {
             await Assert.IsType<Octopus.App.AgentGui.AgentGuiTabViewModel>(tab.DataContext).ConnectAsync();
             var plan = Assert.Single(AppHost.Get<FakeAcpSessionFactory>().Created).Plan;
-            Assert.Equal(receiver, plan.Executable);
+            Assert.Equal(expectedExecutable, plan.Executable);
             marker = await RunCommand(plan.Executable, plan.WorkingDirectory, plan.Arguments, plan.Environment);
         }
         else
@@ -1407,28 +1406,7 @@ public sealed class CollabAccountColdLaunchTests
         }
         run.Profile.Env["CLAUDE_CONFIG_DIR"] = configured;
 
-        var receiver = WriteAuthEnvironmentReader(run.Root, "default-reader");
-        var shellBuilder = new ShellCommandBuilder();
-        if (OperatingSystem.IsWindows() && surface == "terminal")
-        {
-            // Delegation passes a multi-line prompt argument; run PowerShell directly rather than a .cmd batch shim.
-            var psReader = Path.Combine(run.Root, "default-reader.ps1");
-            File.WriteAllText(
-                psReader,
-                "$dir = if ($env:CLAUDE_CONFIG_DIR) { $env:CLAUDE_CONFIG_DIR } elseif ($env:USERPROFILE) { $env:USERPROFILE } else { $env:HOME }\n" +
-                "[Console]::Out.Write([IO.File]::ReadAllText((Join-Path $dir 'marker')))\n");
-            var powershell = Path.Combine(
-                Environment.GetFolderPath(Environment.SpecialFolder.System),
-                "WindowsPowerShell",
-                "v1.0",
-                "powershell.exe");
-            run.Profile.Command =
-                $"{shellBuilder.Quote(powershell, ShellKind.Posix)} -NoProfile -NonInteractive -ExecutionPolicy Bypass -File {shellBuilder.Quote(psReader, ShellKind.Posix)}";
-        }
-        else
-        {
-            run.Profile.Command = shellBuilder.Quote(receiver, ShellKind.Posix);
-        }
+        var expectedExecutable = ConfigureAuthEnvironmentReceiver(run, "default-reader");
 
         var acp = AppHost.Get<FakeAcpSessionFactory>();
         acp.ConfigureNext = session => session.PromptHandler = async (_, _, _, token) =>
@@ -1447,7 +1425,7 @@ public sealed class CollabAccountColdLaunchTests
         {
             Assert.True(Frames.Until(() => acp.Created.Count > 0 && acp.Created.Last().IsConnected, milliseconds: 5000), "ACP launch was not recorded");
             var plan = acp.Created.Last().Plan;
-            Assert.Equal(receiver, plan.Executable);
+            Assert.Equal(expectedExecutable, plan.Executable);
             Assert.False(plan.Environment.ContainsKey("CLAUDE_CONFIG_DIR"));
             marker = await RunCommand(plan.Executable, plan.WorkingDirectory, plan.Arguments, plan.Environment);
         }
@@ -1499,8 +1477,7 @@ public sealed class CollabAccountColdLaunchTests
         run.Profile.Env[primary] = otherHome;
         run.Profile.Env[secondary] = selectedHome;
 
-        var receiver = WriteAuthEnvironmentReader(run.Root, "warm-default-reader");
-        run.Profile.Command = new ShellCommandBuilder().Quote(receiver, ShellKind.Posix);
+        var expectedExecutable = ConfigureAuthEnvironmentReceiver(run, "warm-default-reader");
 
         var item = new ProjectItem
         {
@@ -1518,6 +1495,7 @@ public sealed class CollabAccountColdLaunchTests
         if (surface == "gui")
         {
             var plan = Assert.Single(AppHost.Get<FakeAcpSessionFactory>().Created).Plan;
+            Assert.Equal(expectedExecutable, plan.Executable);
             marker = await RunCommand(plan.Executable, plan.WorkingDirectory, plan.Arguments, plan.Environment);
         }
         else
@@ -1601,41 +1579,58 @@ public sealed class CollabAccountColdLaunchTests
         }
     }
 
-    private static string WriteAuthEnvironmentReader(string root, string baseName)
+    private static string ConfigureAuthEnvironmentReceiver(Run run, string baseName)
     {
+        var shell = new ShellCommandBuilder();
         if (OperatingSystem.IsWindows())
         {
-            var script = Path.Combine(root, baseName + ".cmd");
+            var script = Path.Combine(run.Root, baseName + ".ps1");
             File.WriteAllText(
                 script,
-                "@echo off\r\n" +
-                "if defined CLAUDE_CONFIG_DIR goto :cfg\r\n" +
-                "if defined USERPROFILE goto :up\r\n" +
-                "type \"%HOME%\\marker\"\r\n" +
-                "exit /b %ERRORLEVEL%\r\n" +
-                ":cfg\r\n" +
-                "type \"%CLAUDE_CONFIG_DIR%\\marker\"\r\n" +
-                "exit /b %ERRORLEVEL%\r\n" +
-                ":up\r\n" +
-                "type \"%USERPROFILE%\\marker\"\r\n" +
-                "exit /b %ERRORLEVEL%\r\n");
-            return script;
+                "$dir = if ($env:CLAUDE_CONFIG_DIR) { $env:CLAUDE_CONFIG_DIR } elseif ($env:USERPROFILE) { $env:USERPROFILE } else { $env:HOME }\n" +
+                "[Console]::Out.Write([IO.File]::ReadAllText([IO.Path]::Combine($dir, 'marker')))\n");
+            var powershell = Path.Combine(
+                Environment.GetFolderPath(Environment.SpecialFolder.System),
+                "WindowsPowerShell",
+                "v1.0",
+                "powershell.exe");
+            // Preserve non-identity Windows runtime variables so PowerShell can start directly from AcpLaunchPlan
+            // even under TestAcpLoginEnvironment's minimal PATH-only stub, without inserting a wrapper launcher.
+            foreach (var name in new[] { "SystemRoot", "WINDIR", "SystemDrive", "TEMP", "TMP", "ComSpec" })
+            {
+                if (!run.Profile.Env.ContainsKey(name)
+                    && Environment.GetEnvironmentVariable(name) is { Length: > 0 } value)
+                {
+                    run.Profile.Env[name] = value;
+                }
+            }
+            run.Profile.Command =
+                $"{shell.Quote(powershell, ShellKind.Posix)} -NoProfile -NonInteractive -ExecutionPolicy Bypass -File {shell.Quote(script, ShellKind.Posix)}";
+            return powershell;
         }
-        var path = Path.Combine(root, baseName);
+        var path = Path.Combine(run.Root, baseName);
         File.WriteAllText(
             path,
             "#!/bin/sh\nif test \"${CLAUDE_CONFIG_DIR+x}\" = x && test -n \"$CLAUDE_CONFIG_DIR\"; then /bin/cat \"$CLAUDE_CONFIG_DIR/marker\"; else /bin/cat \"$HOME/marker\"; fi\n");
         File.SetUnixFileMode(path, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+        run.Profile.Command = shell.Quote(path, ShellKind.Posix);
         return path;
     }
 
     private static async Task<string> RunCommand(string file, string dir, IEnumerable<string> argv, IReadOnlyDictionary<string, string>? env = null)
     {
-        var psi = ProcessCommand.Create(file, argv);
-        psi.WorkingDirectory = dir;
-        psi.RedirectStandardOutput = true;
-        psi.RedirectStandardError = true;
-        psi.UseShellExecute = false;
+        // Match AcpSessionHost's ProcessStartInfo shape directly: run the planned executable and argv with no wrapper.
+        var psi = new System.Diagnostics.ProcessStartInfo(file)
+        {
+            WorkingDirectory = dir,
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+            UseShellExecute = false,
+        };
+        foreach (var argument in argv)
+        {
+            psi.ArgumentList.Add(argument);
+        }
         if (env is not null)
         {
             psi.Environment.Clear();
