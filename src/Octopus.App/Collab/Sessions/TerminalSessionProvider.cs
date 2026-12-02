@@ -148,7 +148,7 @@ internal sealed class TerminalSessionProvider : ICollabSessionProvider
         deliveryId = null;
         var launch = item.Launch;
         if (launch is null || string.IsNullOrWhiteSpace(launch.Prompt)) return false;
-        if (!string.IsNullOrWhiteSpace(launch.SessionId) || launch.Resume) return false;
+        if (launch.Resume) return false;
         if (string.IsNullOrWhiteSpace(launch.CollabThreadId) && string.IsNullOrWhiteSpace(launch.CollabTaskId)) return false;
         if (item.AgentId is not { } agentId || _catalog.Find(agentId) is not { } definition) return false;
         if (definition.Capabilities.Prompt is null) return false;

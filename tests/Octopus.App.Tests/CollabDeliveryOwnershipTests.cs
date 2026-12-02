@@ -664,6 +664,64 @@ public sealed class CollabDeliveryOwnershipTests
         await registry.CloseAsync("term-retire");
     }
 
+    [AvaloniaFact, FreshApp]
+    public async Task Initial_collab_launch_survives_runtime_session_id_discovery()
+    {
+        var projects = AppHost.Get<IProjectService>();
+        var project = projects.AddProject(Directory.CreateTempSubdirectory("octopus-initial-collab-sessionid-").FullName);
+        var item = new ProjectItem
+        {
+            Kind = ProjectItemKind.Agent,
+            AgentId = "codex",
+            Title = "Cursor-like terminal worker",
+            Surface = AgentSurface.Terminal,
+            Launch = new AgentLaunchOptions
+            {
+                Prompt = "delegated initial prompt",
+                CollabThreadId = "t-initial",
+                CollabTaskId = "task-initial",
+                CollabDeliveryId = "dlv-initial",
+                SessionId = "runtime-discovered-session",
+            },
+        };
+        projects.AddItem(project, item, activate: false);
+
+        var conn = new ControlledTerminalConnection();
+        var registry = new TerminalSessionRegistry();
+        registry.GetOrStart(
+            item.Id,
+            new LaunchSpec("sh", [], project.Path, new Dictionary<string, string>()),
+            new SingleConnectionFactory(conn),
+            new TerminalSize(80, 24, 0, 0),
+            TerminalPalettes.Dark,
+            ColorScheme.Dark,
+            100,
+            out _);
+
+        using var sessions = new CollabSessions();
+        using var index = new CollabProjectIndex(projects);
+        using var provider = new TerminalSessionProvider(
+            sessions,
+            index,
+            registry,
+            tabs: null,
+            AppHost.Get<Octopus.Storage.ISettingsStore>(),
+            AppHost.Get<Octopus.Agents.IAgentCatalog>(),
+            signals: null,
+            activity: null,
+            turnEnded: (_, _, _) => { });
+        try
+        {
+            var bridge = Assert.IsType<TerminalCollabSession>(provider.TryAttach(project, item));
+            Assert.Equal("dlv-initial", bridge.ActiveTurnDeliveryId);
+        }
+        finally
+        {
+            await registry.CloseAllAsync();
+            projects.RemoveProject(project.Id);
+        }
+    }
+
     [Fact]
     public void Ledger_RemovePendingForTask_matches_taskless_followup_and_TakeAllPending_preserves_null_delivery_id()
     {
