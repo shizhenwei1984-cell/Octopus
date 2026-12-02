@@ -36,9 +36,12 @@ public static class AgentCliMcpModes
     /// <summary><c>-c mcp_servers.*</c> overrides, with environment variables forwarded through <c>env_vars</c>.</summary>
     public const string CodexConfig = "codexConfig";
 
+    /// <summary>A private Cursor plugin directory passed with <c>--plugin-dir</c>.</summary>
+    public const string CursorPlugin = "cursorPlugin";
+
     /// <summary>Declared so an unsupported route can explain itself; never injected.</summary>
     public const string Unsupported = "unsupported";
 
     public static bool IsSupported(string? mode) =>
-        mode is ClaudeConfig or CodexConfig;
+        mode is ClaudeConfig or CodexConfig or CursorPlugin;
 }

@@ -75,8 +75,15 @@
       "minIntervalSec": 86400
     }
   },
-  // No cliMcp route yet. A private --plugin-dir MCP plugin is deferred to a separate live-verified PR: dual
-  // --plugin-dir with the signal hooks, positional-prompt ordering, env expansion and MCP approval are unverified.
+  // A private --plugin-dir plugin: .cursor-plugin/plugin.json points at mcp.json, whose ${env:...} references are
+  // resolved from the CLI process environment. Live-verified on 2026.11.30-6facbbb: repeated --plugin-dir flags load
+  // the signal-hook plugin and this MCP plugin together when both flags precede the positional prompt. Do not add
+  // --approve-mcps here: it approves every MCP server, not just Octopus's first-party IPC lease.
+  "cliMcp": {
+    "mode": "cursorPlugin",
+    "minVersion": "2026.11.30",
+    "note": "Private per-session --plugin-dir plugin with mcp.json and ${env:...}; repeated plugin flags and positional-prompt ordering live-verified on cursor-agent 2026.11.30-6facbbb."
+  },
   "acp": {
     "mode": "native",
     "args": [

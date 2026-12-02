@@ -84,8 +84,9 @@ public class CatalogTests
     {
         Assert.Equal(AgentCliMcpModes.ClaudeConfig, Builtins.Get("claude").CliMcp?.Mode);
         Assert.Equal(AgentCliMcpModes.CodexConfig, Builtins.Get("codex").CliMcp?.Mode);
-        // Cursor's --plugin-dir MCP route is deferred until its dual-plugin/prompt/approval behavior is live-verified.
-        Assert.Null(Builtins.Get("cursor").CliMcp);
+        Assert.Equal(AgentCliMcpModes.CursorPlugin, Builtins.Get("cursor").CliMcp?.Mode);
+        Assert.Equal("2026.11.30", Builtins.Get("cursor").CliMcp?.MinVersion);
+        Assert.Null(Builtins.Get("cursor").CliMcp?.ApproveArgs);
 
         var gemini = Builtins.Get("gemini").CliMcp;
         var agy = Builtins.Get("agy").CliMcp;

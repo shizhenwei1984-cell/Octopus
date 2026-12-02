@@ -148,6 +148,104 @@ public sealed class CollabCredentialsTests
     }
 
     [AvaloniaFact, FreshApp]
+    public void Cursor_cli_attachment_writes_private_plugin_without_secret_and_cleans_it_up()
+    {
+        var server = AppHost.Get<CollabMcpServer>();
+        Assert.True(server.Start());
+        var injector = AppHost.Get<CollabCliMcpInjector>();
+        var catalog = AppHost.Get<IAgentCatalog>();
+
+        var tmpDir = Directory.CreateTempSubdirectory("octopus-cred-cursor-").FullName;
+        try
+        {
+            var fakeForwarder = Path.Combine(tmpDir, "octopus-signal");
+            File.WriteAllText(fakeForwarder, "");
+            var item = new ProjectItem { Kind = ProjectItemKind.Agent, AgentId = "cursor", Title = "Cursor CLI" };
+
+            var attach = injector.PlanLease(catalog.Find("cursor")!, item, fakeForwarder, "cursor-agent", "2026.11.30");
+            Assert.NotNull(attach);
+            Assert.Equal(2, attach!.Arguments.Count);
+            Assert.Equal("--plugin-dir", attach.Arguments[0]);
+            var pluginDir = attach.Arguments[1];
+            var token = attach.Environment[CollabMcpServer.TokenEnvVariable];
+            Assert.True(Directory.Exists(pluginDir));
+            Assert.True(server.TryAuthenticateBearer($"Bearer {token}", out var caller));
+            Assert.Equal(item.Id, caller);
+
+            var manifestPath = Path.Combine(pluginDir, ".cursor-plugin", "plugin.json");
+            var mcpPath = Path.Combine(pluginDir, "mcp.json");
+            var manifest = File.ReadAllText(manifestPath);
+            var mcp = File.ReadAllText(mcpPath);
+            Assert.DoesNotContain(token, manifest + mcp, StringComparison.Ordinal);
+            Assert.Contains(CollabMcpServer.ServerName, manifest, StringComparison.Ordinal);
+            var serverEntry = JsonNode.Parse(mcp)!["mcpServers"]![CollabMcpServer.ServerName]!.AsObject();
+            Assert.Equal("stdio", serverEntry["type"]!.GetValue<string>());
+            Assert.Equal(fakeForwarder, serverEntry["command"]!.GetValue<string>());
+            var env = serverEntry["env"]!.AsObject();
+            Assert.Equal($"${{env:{CollabMcpServer.UrlEnvVariable}}}", env[CollabMcpServer.UrlEnvVariable]!.GetValue<string>());
+            Assert.Equal($"${{env:{CollabMcpServer.TokenEnvVariable}}}", env[CollabMcpServer.TokenEnvVariable]!.GetValue<string>());
+            Assert.Equal($"${{env:{CollabMcpServer.ItemIdEnvVariable}}}", env[CollabMcpServer.ItemIdEnvVariable]!.GetValue<string>());
+
+            if (!OperatingSystem.IsWindows())
+            {
+                const UnixFileMode groupOther = UnixFileMode.GroupRead | UnixFileMode.GroupWrite | UnixFileMode.GroupExecute
+                    | UnixFileMode.OtherRead | UnixFileMode.OtherWrite | UnixFileMode.OtherExecute;
+                Assert.Equal(UnixFileMode.None, File.GetUnixFileMode(pluginDir) & groupOther);
+                Assert.Equal(UnixFileMode.None, File.GetUnixFileMode(mcpPath) & groupOther);
+            }
+
+            attach.Lease!.Dispose();
+            Assert.False(server.TryAuthenticateBearer($"Bearer {token}", out _));
+            Assert.False(Directory.Exists(pluginDir));
+        }
+        finally
+        {
+            try { Directory.Delete(tmpDir, recursive: true); } catch (IOException) { }
+        }
+    }
+
+    [AvaloniaFact, FreshApp]
+    public void Cursor_cli_restart_lease_rotation_preserves_successor_and_cleans_only_the_stale_plugin()
+    {
+        var server = AppHost.Get<CollabMcpServer>();
+        Assert.True(server.Start());
+        var injector = AppHost.Get<CollabCliMcpInjector>();
+        var catalog = AppHost.Get<IAgentCatalog>();
+
+        var tmpDir = Directory.CreateTempSubdirectory("octopus-cred-cursor-restart-").FullName;
+        try
+        {
+            var fakeForwarder = Path.Combine(tmpDir, "octopus-signal");
+            File.WriteAllText(fakeForwarder, "");
+            var item = new ProjectItem { Kind = ProjectItemKind.Agent, AgentId = "cursor", Title = "Cursor CLI" };
+
+            var first = injector.PlanLease(catalog.Find("cursor")!, item, fakeForwarder, "cursor-agent", "2026.11.30", "first");
+            var second = injector.PlanLease(catalog.Find("cursor")!, item, fakeForwarder, "cursor-agent", "2026.11.30", "second");
+            Assert.NotNull(first);
+            Assert.NotNull(second);
+            var firstDir = first!.Arguments[1];
+            var secondDir = second!.Arguments[1];
+            Assert.NotEqual(firstDir, secondDir);
+            var firstToken = first.Environment[CollabMcpServer.TokenEnvVariable];
+            var secondToken = second.Environment[CollabMcpServer.TokenEnvVariable];
+
+            first.Lease!.Dispose();
+            Assert.False(server.TryAuthenticateBearer($"Bearer {firstToken}", out _));
+            Assert.False(Directory.Exists(firstDir));
+            Assert.True(server.TryAuthenticateBearer($"Bearer {secondToken}", out _));
+            Assert.True(Directory.Exists(secondDir));
+
+            injector.CleanupItem(item.Id);
+            Assert.False(server.TryAuthenticateBearer($"Bearer {secondToken}", out _));
+            Assert.False(Directory.Exists(secondDir));
+        }
+        finally
+        {
+            try { Directory.Delete(tmpDir, recursive: true); } catch (IOException) { }
+        }
+    }
+
+    [AvaloniaFact, FreshApp]
     public void Unsupported_cli_agents_missing_forwarder_and_symlinks_including_dangling_fail_closed()
     {
         var server = AppHost.Get<CollabMcpServer>();
@@ -171,10 +269,11 @@ public sealed class CollabCredentialsTests
             var geminiItem = new ProjectItem { Kind = ProjectItemKind.Agent, AgentId = geminiDef.Id, Title = "Gemini CLI" };
             Assert.Null(injector.Plan(geminiDef, geminiItem, fakeForwarder, "gemini"));
 
-            // Cursor's built-in --plugin-dir MCP route is deferred; the CLI still launches normally without it.
+            // Cursor has a supported route, but without version evidence it still launches normally through the
+            // no-MCP fallback rather than minting an unverified lease.
             var cursorDef = catalog.Find("cursor")!;
             var cursorItem = new ProjectItem { Kind = ProjectItemKind.Agent, AgentId = "cursor", Title = "Cursor CLI" };
-            Assert.Null(cursorDef.CliMcp);
+            Assert.Equal(AgentCliMcpModes.CursorPlugin, cursorDef.CliMcp?.Mode);
             Assert.Null(injector.Plan(cursorDef, cursorItem, fakeForwarder, "cursor-agent"));
 
             // Supported agents fail closed when the forwarder executable is missing.

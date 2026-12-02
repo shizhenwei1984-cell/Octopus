@@ -130,6 +130,15 @@ public sealed class CollabCliMcpInjector(
             case AgentCliMcpModes.CodexConfig:
                 AppendCodexArguments(args, forwarderExecutable!);
                 break;
+            case AgentCliMcpModes.CursorPlugin:
+                artifactPath = WriteCursorPlugin(item.Id, perLeaseFilename ? leaseId : null, forwarderExecutable!);
+                if (artifactPath is null)
+                {
+                    return null;
+                }
+                args.Add("--plugin-dir");
+                args.Add(artifactPath);
+                break;
             default:
                 return null;
         }
@@ -436,6 +445,105 @@ public sealed class CollabCliMcpInjector(
             }
             return null;
         }
+    }
+
+    private string? WriteCursorPlugin(string itemId, string? leaseId, string forwarderPath)
+    {
+        string? pluginDir = null;
+        try
+        {
+            var root = EnsurePrivateDirectory();
+            if (root is null)
+            {
+                return null;
+            }
+
+            // Cursor loads a local plugin from --plugin-dir and reads .cursor-plugin/plugin.json plus mcp.json.
+            // ${env:...} references are resolved from the process environment, so no token is written to disk.
+            pluginDir = EnsurePrivateSubdirectory(root, $"{ArtifactStem(itemId, leaseId)}-plugin");
+            if (pluginDir is null)
+            {
+                return null;
+            }
+            var manifestDir = EnsurePrivateSubdirectory(pluginDir, ".cursor-plugin");
+            if (manifestDir is null)
+            {
+                return null;
+            }
+
+            var manifestPath = Path.Combine(manifestDir, "plugin.json");
+            var mcpPath = Path.Combine(pluginDir, "mcp.json");
+            if (IsSymlinkOrReparsePoint(manifestPath) || IsSymlinkOrReparsePoint(mcpPath))
+            {
+                return null;
+            }
+
+            var manifest = new JsonObject
+            {
+                ["name"] = CollabMcpServer.ServerName,
+                ["version"] = "1.0.0",
+                ["mcpServers"] = "./mcp.json",
+            };
+            var mcp = new JsonObject
+            {
+                ["mcpServers"] = new JsonObject
+                {
+                    [CollabMcpServer.ServerName] = new JsonObject
+                    {
+                        ["type"] = "stdio",
+                        ["command"] = forwarderPath,
+                        ["args"] = new JsonArray("--mcp"),
+                        ["env"] = new JsonObject
+                        {
+                            [CollabMcpServer.UrlEnvVariable] = $"${{env:{CollabMcpServer.UrlEnvVariable}}}",
+                            [CollabMcpServer.TokenEnvVariable] = $"${{env:{CollabMcpServer.TokenEnvVariable}}}",
+                            [CollabMcpServer.ItemIdEnvVariable] = $"${{env:{CollabMcpServer.ItemIdEnvVariable}}}",
+                        },
+                    },
+                },
+            };
+
+            WritePrivateAtomic(
+                Path.Combine(manifestDir, $".plugin.{Guid.NewGuid():N}.tmp"),
+                manifestPath,
+                Encoding.UTF8.GetBytes(manifest.ToJsonString(IndentedJson)));
+            WritePrivateAtomic(
+                Path.Combine(pluginDir, $".mcp.{Guid.NewGuid():N}.tmp"),
+                mcpPath,
+                Encoding.UTF8.GetBytes(mcp.ToJsonString(IndentedJson)));
+            return pluginDir;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or NotSupportedException)
+        {
+            if (pluginDir is not null)
+            {
+                DeleteArtifact(pluginDir);
+            }
+            return null;
+        }
+    }
+
+    private static string? EnsurePrivateSubdirectory(string parent, string name)
+    {
+        var dir = Path.Combine(parent, name);
+        if (IsSymlinkOrReparsePoint(dir))
+        {
+            return null;
+        }
+        if (OperatingSystem.IsWindows())
+        {
+            Directory.CreateDirectory(dir);
+            return IsSymlinkOrReparsePoint(dir) ? null : dir;
+        }
+
+        const UnixFileMode privateDirMode = UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute;
+        Directory.CreateDirectory(dir, privateDirMode);
+        if (IsSymlinkOrReparsePoint(dir))
+        {
+            return null;
+        }
+        File.SetUnixFileMode(dir, privateDirMode);
+        return dir;
     }
 
     private string? EnsurePrivateDirectory()

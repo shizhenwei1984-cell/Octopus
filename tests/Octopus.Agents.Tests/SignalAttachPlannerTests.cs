@@ -611,6 +611,33 @@ public sealed class SignalAttachPlannerTests : IDisposable
     }
 
     [Fact]
+    public void Cursor_signal_and_collab_plugin_dirs_stay_before_the_positional_prompt()
+    {
+        var compiler = new AgentCommandCompiler(new TestShellBuilder());
+        var cursor = Builtins.Get("cursor");
+        Assert.Contains(cursor.Signals!.Attach!.SelectMany(a => a.Args ?? []), a => a == "--plugin-dir");
+        Assert.Equal(AgentCliMcpModes.CursorPlugin, cursor.CliMcp?.Mode);
+        Assert.Null(cursor.CliMcp?.ApproveArgs);
+
+        var request = new AgentCompileRequest(
+            cursor,
+            new AgentProfile(),
+            new AgentLaunchOptions { Prompt = "hello" },
+            PermissionModes.Default,
+            null,
+            new SignalAttachment(
+                ["--plugin-dir", "/private/signal", "--plugin-dir", "/private/collab"],
+                new Dictionary<string, string>()));
+        var compiled = compiler.Compile(request);
+        var compiledArgs = compiled.Arguments.ToList();
+        var signalIndex = compiledArgs.IndexOf("/private/signal");
+        var collabIndex = compiledArgs.IndexOf("/private/collab");
+        var promptIndex = compiledArgs.IndexOf("hello");
+        Assert.True(signalIndex >= 0 && collabIndex > signalIndex && promptIndex > collabIndex,
+            string.Join(" ", compiled.Arguments));
+    }
+
+    [Fact]
     public void Qoder_and_qoder_cn_attach_hooks_via_settings_file()
     {
         foreach (var (id, accountEnv) in new[] { ("qoder", "QODER_CONFIG_DIR"), ("qoder-cn", "QODERCN_CONFIG_DIR") })
