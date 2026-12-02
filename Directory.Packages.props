@@ -42,9 +42,11 @@
         <!-- Pure managed QR code decoding used by Octopus.Remote.Tests to verify generated pairing QR codes. -->
         <PackageVersion Include="ZXing.Net" Version="0.16.11" />
         <PackageVersion Include="CommunityToolkit.Mvvm" Version="8.4.2" />
-        <!-- Stay on 10.0.10 (last version on SQLitePCLRaw 2.1.11): 10.0.11+ (SQLitePCLRaw 2.1.12+) and 11.0.0 pull
-             libe_sqlite3.so needing GLIBC_2.34, breaking glibc 2.28 Linux distributions (UOS V20, Kylin V10, Debian 10, RHEL/AlmaLinux 8). -->
+        <!-- SQLitePCLRaw 2.1.11 embeds SQLite 3.49.1 (CVE-2025-6965 / GHSA-2m69-gcr7-jv3q). 2.1.12-2.1.13
+             fixed SQLite but raised linux-gnu assets to GLIBC_2.34; 2.1.14 embeds SQLite 3.54.0 while keeping
+             linux-x64/arm64 at GLIBC_2.28. Keep Microsoft.Data.Sqlite 10.0.10 and pin only the bundle forward. -->
         <PackageVersion Include="Microsoft.Data.Sqlite" Version="10.0.10" />
+        <PackageVersion Include="SQLitePCLRaw.bundle_e_sqlite3" Version="2.1.14" />
         <PackageVersion Include="Microsoft.Extensions.DependencyInjection" Version="11.0.0" />
         <PackageVersion Include="Microsoft.NET.Test.Sdk" Version="18.12.0" />
         <!-- Avalonia.Headless.XUnit 12.2.x is built against xunit.v3 3.2.2; xunit.v3 4.x breaks IXunitTestAssembly at run time. -->

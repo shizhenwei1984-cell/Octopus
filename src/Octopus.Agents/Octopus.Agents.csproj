@@ -7,6 +7,7 @@
         <ProjectReference Include="../Octopus.Platform/Octopus.Platform.csproj" />
         <ProjectReference Include="../Octopus.Storage/Octopus.Storage.csproj" />
         <PackageReference Include="Microsoft.Data.Sqlite" />
+        <PackageReference Include="SQLitePCLRaw.bundle_e_sqlite3" />
     </ItemGroup>
     <ItemGroup>
         <EmbeddedResource Include="Catalog/*.json" />
