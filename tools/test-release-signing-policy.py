@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 import importlib.util
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -28,6 +29,15 @@ class ReleaseSigningPolicyTests(unittest.TestCase):
 
     def test_non_tag_dry_run_keeps_unsigned_packages_usable(self):
         self.assertEqual(0, POLICY.check_credentials("0.0.0-dev", "branch", {}))
+
+    def test_yaml_syntax_rejects_unquoted_powershell_call_operator(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "release.yml"
+            path.write_text("run: & ./tools/sign-windows.ps1 -SourceDir build\n", encoding="utf-8")
+            errors = []
+            POLICY.check_yaml_syntax(path, errors)
+            self.assertTrue(errors)
+            self.assertIn("YAML syntax error", errors[0])
 
     def test_actual_workflow_static_policy(self):
         self.assertEqual(0, POLICY.check_workflow(ROOT))

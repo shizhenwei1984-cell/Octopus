@@ -8,6 +8,8 @@ review check that the release pipeline keeps the policy wired end to end.
 import argparse
 import os
 import re
+import shutil
+import subprocess
 import sys
 from pathlib import Path
 
@@ -82,6 +84,34 @@ def check_credentials(tag: str, ref_type: str, env: dict[str, str]) -> int:
     return 0
 
 
+def check_yaml_syntax(path: Path, errors: list[str]) -> None:
+    if not path.exists():
+        return
+    try:
+        import yaml
+    except ImportError:
+        yaml = None
+    if yaml is not None:
+        try:
+            yaml.safe_load(path.read_text(encoding="utf-8"))
+        except yaml.YAMLError as error:
+            errors.append(f"{path}: YAML syntax error: {error}")
+        return
+
+    ruby = shutil.which("ruby")
+    if ruby is None:
+        errors.append(f"{path}: PyYAML or Ruby/Psych is required for workflow syntax validation")
+        return
+    result = subprocess.run(
+        [ruby, "-e", 'require "yaml"; YAML.load_file(ARGV[0])', str(path)],
+        capture_output=True,
+        text=True,
+    )
+    if result.returncode != 0:
+        detail = result.stderr.strip().splitlines()[0] if result.stderr.strip() else "unknown parser error"
+        errors.append(f"{path}: YAML syntax error: {detail}")
+
+
 def require_markers(path: Path, markers: list[str], errors: list[str]) -> str:
     if not path.exists():
         errors.append(f"missing file: {path}")
@@ -95,9 +125,13 @@ def require_markers(path: Path, markers: list[str], errors: list[str]) -> str:
 
 def check_workflow(root: Path) -> int:
     errors: list[str] = []
-    workflow = require_markers(root / ".github/workflows/release.yml", WORKFLOW_MARKERS, errors)
-    require_markers(root / ".github/actions/publish-release/action.yml", ACTION_MARKERS, errors)
+    workflow_path = root / ".github/workflows/release.yml"
+    action_path = root / ".github/actions/publish-release/action.yml"
+    workflow = require_markers(workflow_path, WORKFLOW_MARKERS, errors)
+    require_markers(action_path, ACTION_MARKERS, errors)
     require_markers(root / "tools/sign-windows.ps1", SIGN_SCRIPT_MARKERS, errors)
+    check_yaml_syntax(workflow_path, errors)
+    check_yaml_syntax(action_path, errors)
     if workflow.count("needs: [version, signing-policy]") < 4:
         errors.append(".github/workflows/release.yml: every platform job must need the signing-policy gate")
     if errors:
