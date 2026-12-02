@@ -51,7 +51,8 @@ runs:
           trap 'rm -f "$KEY"' EXIT
           KEY_ARGS=(--key "$KEY")
         else
-          echo "::warning::UPDATE_SIGNING_KEY is not set: no update manifest, so installed copies will not update to this release."
+          echo "::error::UPDATE_SIGNING_KEY is required for release publication; refusing to publish an unsigned update manifest fallback."
+          exit 1
         fi
         "$PY" -I tools/publish-github-release.py --tag "$TAG" --dist dist --repo "$REPO" \
           --notes-file "$RUNNER_TEMP/release-notes/release-notes.md" "${KEY_ARGS[@]}"

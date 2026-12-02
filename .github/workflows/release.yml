@@ -39,6 +39,35 @@ jobs:
             exit 1
           fi
 
+  # Formal tag publication is fail-closed: stable and preview tags both publish to users, so every signing credential
+  # must exist before any platform job can build or publish. This step prints missing secret names only, never values.
+  # Manual dry runs are not tag publications and remain allowed to produce unsigned local/test packages.
+  signing-policy:
+    name: Signing policy
+    needs: version
+    runs-on: ubuntu-latest
+    env:
+      RELEASE_TAG: ${{ github.ref_name }}
+      RELEASE_REF_TYPE: ${{ github.ref_type }}
+      APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+      APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+      APPLE_ID: ${{ secrets.APPLE_ID }}
+      APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+      APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
+      WINDOWS_CERTIFICATE: ${{ secrets.WINDOWS_CERTIFICATE }}
+      WINDOWS_CERTIFICATE_PASSWORD: ${{ secrets.WINDOWS_CERTIFICATE_PASSWORD }}
+      UPDATE_SIGNING_KEY: ${{ secrets.UPDATE_SIGNING_KEY }}
+      ANDROID_KEYSTORE: ${{ secrets.ANDROID_KEYSTORE }}
+      ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+      ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Check fail-closed signing credentials
+        run: python3 tools/check-release-signing-policy.py credentials --tag "$RELEASE_TAG" --ref-type "$RELEASE_REF_TYPE"
+
   # The notes list every commit since the previous release. Platform jobs do not wait for this job; the publish step of
   # the first one to finish picks the file up, and falls back to GitHub's generated notes if it is missing.
   notes:
@@ -80,7 +109,7 @@ jobs:
 
   macos:
     name: macOS (${{ matrix.rid }})
-    needs: version
+    needs: [version, signing-policy]
     runs-on: macos-latest
     permissions:
       contents: write
@@ -124,10 +153,14 @@ jobs:
           echo "SIGN_IDENTITY=$IDENTITY" >> "$GITHUB_ENV"
           echo "NOTARIZE=1" >> "$GITHUB_ENV"
 
-      - name: Warn when unsigned
+      - name: Require signed macOS packages for tags
         if: env.APPLE_CERTIFICATE == ''
         run: |
-          echo "::warning::APPLE_CERTIFICATE is not set, so this dmg is only ad-hoc signed and NOT notarized."
+          if [ "$GITHUB_REF_TYPE" = tag ]; then
+            echo "::error::APPLE_CERTIFICATE is required for tag publication; unsigned macOS packages are allowed only for dry runs and local builds."
+            exit 1
+          fi
+          echo "::warning::APPLE_CERTIFICATE is not set, so this dry-run dmg is only ad-hoc signed and NOT notarized."
 
       - name: Package
         run: tools/package-macos.sh "${{ matrix.rid }}" "${VERSION#v}" dist
@@ -154,7 +187,7 @@ jobs:
 
   windows:
     name: Windows (win-x64)
-    needs: version
+    needs: [version, signing-policy]
     runs-on: windows-latest
     permissions:
       contents: write
@@ -175,6 +208,23 @@ jobs:
           dotnet publish src/Octopus.App -c Release -r win-x64 \
             -p:Version="$V" -p:DebugType=None -p:DebugSymbols=false -o build/win-x64
           find build/win-x64 -type f \( -name '*.pdb' -o -name '*.xml' -o -name '*.dbg' -o -name '*.lib' -o -name '*.exp' -o -name '*.a' \) -delete
+
+      - name: Prepare Authenticode certificate
+        if: github.ref_type == 'tag'
+        shell: pwsh
+        env:
+          WINDOWS_CERTIFICATE: ${{ secrets.WINDOWS_CERTIFICATE }}
+        run: |
+          $pfx = Join-Path $env:RUNNER_TEMP 'octopus-authenticode.pfx'
+          [IO.File]::WriteAllBytes($pfx, [Convert]::FromBase64String($env:WINDOWS_CERTIFICATE))
+          "AUTHENTICODE_PFX=$pfx" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+
+      - name: Sign and verify Windows binaries
+        if: github.ref_type == 'tag'
+        shell: pwsh
+        env:
+          WINDOWS_CERTIFICATE_PASSWORD: ${{ secrets.WINDOWS_CERTIFICATE_PASSWORD }}
+        run: & ./tools/sign-windows.ps1 -SourceDir build/win-x64 -CertificatePath $env:AUTHENTICODE_PFX
 
       - name: Portable zip
         shell: pwsh
@@ -204,6 +254,16 @@ jobs:
           }
           & $iscc "/DAppVersion=$v" "/DSourceDir=$PWD\build\win-x64" "/DOutputDir=$PWD\dist" packaging/windows/octopus.iss
           if ($LASTEXITCODE -ne 0) { throw "iscc failed with $LASTEXITCODE" }
+
+      - name: Sign and verify the installer
+        if: github.ref_type == 'tag'
+        shell: pwsh
+        env:
+          WINDOWS_CERTIFICATE_PASSWORD: ${{ secrets.WINDOWS_CERTIFICATE_PASSWORD }}
+        run: |
+          $v = $env:VERSION.TrimStart('v')
+          & ./tools/sign-windows.ps1 -Installer "dist/Octopus-$v-win-x64-setup.exe" -CertificatePath $env:AUTHENTICODE_PFX
+          Remove-Item -LiteralPath $env:AUTHENTICODE_PFX -Force -ErrorAction SilentlyContinue
 
       - name: Smoke-test the installer (custom directory, then uninstall)
         shell: pwsh
@@ -249,7 +309,7 @@ jobs:
 
   linux:
     name: Linux (linux-x64)
-    needs: version
+    needs: [version, signing-policy]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -314,7 +374,7 @@ jobs:
   # install over anything, so it must never be offered as an update).
   android:
     name: Android (apk)
-    needs: version
+    needs: [version, signing-policy]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -345,6 +405,18 @@ jobs:
           dotnet build -t:InstallAndroidDependencies -p:Version="${VERSION#v}"
           -p:AndroidSdkDirectory="$ANDROID_HOME" -p:JavaSdkDirectory="$JAVA_HOME" -p:AcceptAndroidSDKLicenses=True
 
+      - name: Require signed Android packages for tags
+        shell: bash
+        env:
+          ANDROID_KEYSTORE: ${{ secrets.ANDROID_KEYSTORE }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+        run: |
+          if [ "$GITHUB_REF_TYPE" = tag ] && { [ -z "$ANDROID_KEYSTORE" ] || [ -z "$ANDROID_KEYSTORE_PASSWORD" ] || [ -z "$ANDROID_KEY_ALIAS" ]; }; then
+            echo "::error::Android release keystore credentials are required for tag publication."
+            exit 1
+          fi
+
       - name: Publish
         env:
           ANDROID_KEYSTORE: ${{ secrets.ANDROID_KEYSTORE }}
@@ -365,7 +437,11 @@ jobs:
                      -p:AndroidSigningStorePass=env:ANDROID_KEYSTORE_PASSWORD -p:AndroidSigningKeyPass=env:ANDROID_KEYSTORE_PASSWORD)
             NAME="Octopus-$V-android.apk"
           else
-            echo "::warning::ANDROID_KEYSTORE is not set: the APK is debug-signed ($NAME), not in update.json, and cannot install over an earlier one."
+            if [ "$GITHUB_REF_TYPE" = tag ]; then
+              echo "::error::ANDROID_KEYSTORE, ANDROID_KEYSTORE_PASSWORD and ANDROID_KEY_ALIAS are required for tag publication."
+              exit 1
+            fi
+            echo "::warning::ANDROID_KEYSTORE is not set: this dry-run APK is debug-signed ($NAME), not in update.json, and cannot install over an earlier one."
           fi
           dotnet publish -c Release -p:Version="$V" \
             -p:AndroidSdkDirectory="$ANDROID_HOME" -p:JavaSdkDirectory="$JAVA_HOME" \
