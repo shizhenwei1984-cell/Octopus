@@ -7337,19 +7337,23 @@ public sealed partial class AgentGuiTabViewModel : ObservableObject, IRecipient<
         }
 
         if (!string.IsNullOrWhiteSpace(_desiredEffortId)
-            && Composer.ShowEffortSelector
-            && Composer.EffortConfigId is { } effortCfgId
-            && !string.Equals(Composer.SelectedEffortId, _desiredEffortId, StringComparison.OrdinalIgnoreCase))
+            && Composer.EffortConfigId is { } effortCfgId)
         {
-            try
+            var reportedEffort = session.ConfigOptions
+                .FirstOrDefault(o => string.Equals(o.Id, effortCfgId, StringComparison.OrdinalIgnoreCase))
+                ?.CurrentValue;
+            if (!string.Equals(reportedEffort, _desiredEffortId, StringComparison.OrdinalIgnoreCase))
             {
-                await session.SetConfigOptionAsync(effortCfgId, _desiredEffortId, ct).ConfigureAwait(false);
+                try
+                {
+                    await session.SetConfigOptionAsync(effortCfgId, _desiredEffortId, ct).ConfigureAwait(false);
+                }
+                catch (OperationCanceledException) when (ct.IsCancellationRequested)
+                {
+                    throw;
+                }
+                catch { }
             }
-            catch (OperationCanceledException) when (ct.IsCancellationRequested)
-            {
-                throw;
-            }
-            catch { }
         }
 
         if (_desiredFast is { } wantFast

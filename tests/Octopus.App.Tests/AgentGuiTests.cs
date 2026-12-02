@@ -229,9 +229,14 @@ public sealed class FakeAcpSessionFactory(AcpDialectRegistry dialects) : IAcpSes
 {
     public List<FakeAcpSession> Created { get; } = [];
     public Action<FakeAcpSession>? ConfigureNext { get; set; }
+    public Func<AcpLaunchPlan, AcpSessionCallbacks, IAcpSession>? CreateOverride { get; set; }
 
     public IAcpSession Create(AcpLaunchPlan plan, AcpSessionCallbacks callbacks)
     {
+        if (CreateOverride is not null)
+        {
+            return CreateOverride(plan, callbacks);
+        }
         var session = new FakeAcpSession(plan, dialects.Resolve(plan.DialectId), callbacks);
         ConfigureNext?.Invoke(session);
         Created.Add(session);
