@@ -87,6 +87,19 @@ public sealed class AcpSessionRuntime : IAsyncDisposable
     private AcpSessionModelState? _models;
     private List<AcpAvailableCommand> _commands = [];
     private volatile bool _isLoadingHistory;
+    private readonly object _terminalTrackingGate = new();
+    private readonly Dictionary<string, AgentOwnedTerminalState> _agentOwnedTerminals = [];
+    private readonly Dictionary<int, HashSet<string>> _turnTerminalIds = [];
+    private readonly HashSet<int> _activeTurnEpochs = [];
+    private readonly HashSet<int> _cancelledTurnEpochs = [];
+    private readonly HashSet<string> _terminalCancelRequests = [];
+    private int _nextTurnEpoch;
+
+    private sealed class AgentOwnedTerminalState
+    {
+        public bool Cancellable { get; set; }
+        public bool Exited { get; set; }
+    }
 
     public AcpSessionRuntime(Stream input, Stream output, AcpSessionRuntimeOptions? options = null)
         : this(new AcpStreamTransport(input, output), options)
@@ -433,6 +446,7 @@ public sealed class AcpSessionRuntime : IAsyncDisposable
             ["prompt"] = blocks,
         };
 
+        var turnEpoch = BeginTurnTracking();
         try
         {
             var raw = await _peer.RequestAsync("session/prompt", req, timeout: null, cancellationToken).ConfigureAwait(false);
@@ -455,13 +469,183 @@ public sealed class AcpSessionRuntime : IAsyncDisposable
             }
             throw;
         }
+        finally
+        {
+            EndTurnTracking(turnEpoch);
+        }
     }
 
     public Task CancelAsync()
     {
         if (_started is null) return Task.CompletedTask;
+        List<string> cancellableNow;
+        lock (_terminalTrackingGate)
+        {
+            foreach (var epoch in _activeTurnEpochs)
+            {
+                _cancelledTurnEpochs.Add(epoch);
+            }
+            cancellableNow = CancellableCancelledTurnTerminalsLocked();
+        }
+
         _peer.CancelIncomingRequests();
+        foreach (var terminalId in cancellableNow)
+        {
+            RequestAgentOwnedTerminalCancel(_started.SessionId, terminalId);
+        }
         return _peer.NotifyAsync("session/cancel", new JsonObject { ["sessionId"] = _started.SessionId });
+    }
+
+    private int BeginTurnTracking()
+    {
+        lock (_terminalTrackingGate)
+        {
+            var epoch = ++_nextTurnEpoch;
+            _activeTurnEpochs.Add(epoch);
+            _turnTerminalIds[epoch] = [];
+            foreach (var staleEpoch in _turnTerminalIds.Keys.Where(epochKey =>
+                !_activeTurnEpochs.Contains(epochKey) && !_cancelledTurnEpochs.Contains(epochKey)).ToArray())
+            {
+                _turnTerminalIds.Remove(staleEpoch);
+            }
+            return epoch;
+        }
+    }
+
+    private void EndTurnTracking(int epoch)
+    {
+        lock (_terminalTrackingGate)
+        {
+            _activeTurnEpochs.Remove(epoch);
+        }
+    }
+
+    private HashSet<int> OwnershipEpochsLocked()
+    {
+        if (_activeTurnEpochs.Count == 1) return [.. _activeTurnEpochs];
+        return _activeTurnEpochs.Count == 0 ? [.. _cancelledTurnEpochs] : [];
+    }
+
+    private void TrackTurnTerminal(string terminalId, string? sessionId)
+    {
+        if (string.IsNullOrWhiteSpace(terminalId)) return;
+        var cancelNow = false;
+        lock (_terminalTrackingGate)
+        {
+            foreach (var epoch in OwnershipEpochsLocked())
+            {
+                if (!_turnTerminalIds.TryGetValue(epoch, out var ids))
+                {
+                    ids = [];
+                    _turnTerminalIds[epoch] = ids;
+                }
+                ids.Add(terminalId);
+                if (_cancelledTurnEpochs.Contains(epoch)
+                    && _agentOwnedTerminals.TryGetValue(terminalId, out var terminal)
+                    && terminal.Cancellable
+                    && !terminal.Exited
+                    && _terminalCancelRequests.Add(terminalId))
+                {
+                    cancelNow = true;
+                }
+            }
+        }
+        if (cancelNow)
+        {
+            RequestAgentOwnedTerminalCancel(sessionId ?? _started?.SessionId, terminalId);
+        }
+    }
+
+    private List<string> CancellableCancelledTurnTerminalsLocked()
+    {
+        List<string> result = [];
+        foreach (var epoch in _cancelledTurnEpochs)
+        {
+            if (!_turnTerminalIds.TryGetValue(epoch, out var ids)) continue;
+            foreach (var terminalId in ids)
+            {
+                if (_agentOwnedTerminals.TryGetValue(terminalId, out var terminal)
+                    && terminal.Cancellable
+                    && !terminal.Exited
+                    && _terminalCancelRequests.Add(terminalId))
+                {
+                    result.Add(terminalId);
+                }
+            }
+        }
+        return result;
+    }
+
+    private void TrackAgentOwnedTerminalUpdate(JsonElement update, string? sessionId)
+    {
+        if (AcpProtocolParser.TryStr(update, "terminalId") is not { Length: > 0 } terminalId) return;
+
+        List<string> cancellableNow;
+        lock (_terminalTrackingGate)
+        {
+            if (!_agentOwnedTerminals.TryGetValue(terminalId, out var terminal))
+            {
+                terminal = new AgentOwnedTerminalState();
+                _agentOwnedTerminals[terminalId] = terminal;
+            }
+
+            if (update.TryGetProperty("capabilities", out var capabilities))
+            {
+                terminal.Cancellable = capabilities.ValueKind == JsonValueKind.Object
+                    && capabilities.TryGetProperty("cancel", out var cancel)
+                    && cancel.ValueKind == JsonValueKind.Object;
+            }
+            if (update.TryGetProperty("exitStatus", out var exitStatus))
+            {
+                terminal.Exited = exitStatus.ValueKind == JsonValueKind.Object;
+            }
+
+            cancellableNow = terminal.Cancellable && !terminal.Exited
+                ? CancellableCancelledTurnTerminalsLocked()
+                : [];
+        }
+
+        foreach (var cancellableTerminalId in cancellableNow)
+        {
+            RequestAgentOwnedTerminalCancel(sessionId ?? _started?.SessionId, cancellableTerminalId);
+        }
+    }
+
+    private void RequestAgentOwnedTerminalCancel(string? sessionId, string terminalId)
+    {
+        if (string.IsNullOrWhiteSpace(sessionId) || _initialized?.ProtocolVersion < 2) return;
+        _ = CancelAgentOwnedTerminalAsync(sessionId, terminalId);
+    }
+
+    private async Task CancelAgentOwnedTerminalAsync(string sessionId, string terminalId)
+    {
+        Exception? lastError = null;
+        for (var attempt = 0; attempt < 3; attempt++)
+        {
+            try
+            {
+                await _peer.RequestAsync(
+                    "terminal/cancel",
+                    new JsonObject
+                    {
+                        ["sessionId"] = sessionId,
+                        ["terminalId"] = terminalId,
+                    },
+                    TimeSpan.FromSeconds(10),
+                    CancellationToken.None).ConfigureAwait(false);
+                return;
+            }
+            catch (Exception ex) when (ex is AcpException or IOException or ObjectDisposedException)
+            {
+                lastError = ex;
+                if (_peer.IsClosed) break;
+                if (attempt < 2) await Task.Delay(250, CancellationToken.None).ConfigureAwait(false);
+            }
+        }
+        if (lastError is not null)
+        {
+            Emit(new AcpDiagnosticEvent($"terminal/cancel failed for '{terminalId}': {lastError.Message}"));
+        }
     }
 
     /// <summary>Rejects pending outgoing calls while still allowing trailing stdout notifications to drain before closing.</summary>
@@ -907,7 +1091,22 @@ public sealed class AcpSessionRuntime : IAsyncDisposable
             case "tool_call_update":
             {
                 var tc = AcpProtocolParser.ParseToolCallUpdate(upd, _options.Dialect);
+                if (!isReplay)
+                {
+                    foreach (var terminalId in tc.TerminalIds)
+                    {
+                        TrackTurnTerminal(terminalId, sessionId);
+                    }
+                }
                 Emit(new AcpToolCallEvent(tc) { IsReplay = isReplay, SessionId = sessionId });
+                break;
+            }
+            case "terminal_update":
+            {
+                if (!isReplay)
+                {
+                    TrackAgentOwnedTerminalUpdate(upd, sessionId);
+                }
                 break;
             }
             case "image_generation_begin":
