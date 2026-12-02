@@ -1,3 +1,4 @@
+using System.Text.Json;
 using System.Text.Json.Nodes;
 using Avalonia.Headless.XUnit;
 using Microsoft.Extensions.DependencyInjection;
@@ -41,6 +42,8 @@ public sealed class CollabAccountColdLaunchTests
             {
                 _original?.Invoke(services);
                 services.Replace(ServiceDescriptor.Singleton<IProviderStore>(new InMemoryProviderStore()));
+                services.Replace(ServiceDescriptor.Singleton<IAgentCatalog>(provider =>
+                    new RunAgentCatalog(ActivatorUtilities.CreateInstance<AgentCatalog>(provider))));
                 if (terminalEnvironment is not null)
                 {
                     services.Replace(ServiceDescriptor.Singleton<ITerminalEnvironment>(
@@ -122,6 +125,9 @@ public sealed class CollabAccountColdLaunchTests
             Project = Projects.AddProject(Directory.CreateDirectory(Path.Combine(Root, "project")).FullName);
             Parent = new() { Kind = ProjectItemKind.Agent, AgentId = "claude", Title = "Owner", Surface = AgentSurface.Gui };
             Projects.AddItem(Project, Parent);
+            // The calling tab is already running while it delegates and receives replies.
+            Coordinator.RegisterGuiSession(new CollabReportsFixture.RecordingBridge(
+                Parent.Id, Parent.AgentId!, Parent.DisplayTitle, Project.Path));
         }
 
         public Task<JsonObject> Call(string surface, string target, string isolation = "shared", string? account = "work")
@@ -161,6 +167,37 @@ public sealed class CollabAccountColdLaunchTests
         }
     }
 
+    private sealed class RunAgentCatalog(AgentCatalog catalog) : IAgentCatalog
+    {
+        private readonly AgentDefinition _claude = LoadClaude();
+
+        public IReadOnlyList<AgentDefinition> Definitions =>
+            [.. catalog.Definitions.Select(definition => definition.Id == _claude.Id ? _claude : definition)];
+
+        public AgentDefinition? Find(string agentId) =>
+            string.Equals(agentId, _claude.Id, StringComparison.OrdinalIgnoreCase) ? _claude : catalog.Find(agentId);
+
+        public AgentDefinition? FindBuiltIn(string agentId) =>
+            string.Equals(agentId, _claude.Id, StringComparison.OrdinalIgnoreCase) ? _claude : catalog.FindBuiltIn(agentId);
+
+        public void Reload() => catalog.Reload();
+
+        public event EventHandler? Changed
+        {
+            add => catalog.Changed += value;
+            remove => catalog.Changed -= value;
+        }
+
+        private static AgentDefinition LoadClaude()
+        {
+            // The production catalog shares cached definitions across app resets. These tests edit Claude's definition.
+            var assembly = typeof(AgentCatalog).Assembly;
+            var name = assembly.GetManifestResourceNames().Single(value => value.EndsWith(".Catalog.claude.json", StringComparison.Ordinal));
+            using var stream = assembly.GetManifestResourceStream(name)!;
+            return JsonSerializer.Deserialize(stream, AgentJsonContext.Default.AgentDefinition)!;
+        }
+    }
+
     private sealed class FixedTerminalEnvironment(IReadOnlyDictionary<string, string> values) : ITerminalEnvironment
     {
         public IReadOnlyDictionary<string, string> Build(IReadOnlyDictionary<string, string>? extra = null)
@@ -183,8 +220,12 @@ public sealed class CollabAccountColdLaunchTests
 
     private static bool Error(JsonObject result) => (bool?)result["isError"] == true;
 
-    private static JsonObject Body(JsonObject result) =>
-        JsonNode.Parse((string)result["content"]![0]!["text"]!)!.AsObject();
+    private static JsonObject Body(JsonObject result)
+    {
+        var text = (string)result["content"]![0]!["text"]!;
+        Assert.False(Error(result), text);
+        return JsonNode.Parse(text)!.AsObject();
+    }
 
     private static IReadOnlyDictionary<string, string> LaunchEnvironment(string surface)
     {
