@@ -206,7 +206,7 @@ public sealed class AttachmentThumbnailTests
         var path = Path.Combine(dir.Path, "mine.png");
         File.WriteAllBytes(path, bytes);
         var parked = ParkedPath(bytes);
-        File.Delete(parked);
+        RemoveParkedCopy(parked);
 
         var chip = AttachmentChipViewModel.ForSentMessage(new AcpPromptAttachment
         {
@@ -351,6 +351,17 @@ public sealed class AttachmentThumbnailTests
 
     private static string ParkedPath(byte[] bytes) =>
         Path.Combine(AttachmentPreviewFiles.DirectoryPath!, Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(bytes)) + ".png");
+
+    private static void RemoveParkedCopy(string path)
+    {
+        try
+        {
+            File.Delete(path);
+        }
+        catch (DirectoryNotFoundException)
+        {
+        }
+    }
 
     private sealed class TempDir : IDisposable
     {
