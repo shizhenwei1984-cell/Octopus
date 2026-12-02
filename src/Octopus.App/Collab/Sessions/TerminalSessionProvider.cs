@@ -27,7 +27,7 @@ internal sealed class TerminalSessionProvider : ICollabSessionProvider
     private readonly CollabProjectIndex _index;
     private readonly IItemActivityService? _activity;
     private readonly Action<string, string, CollabTurnRef?> _turnEnded;
-    private readonly Action<string, string, bool, IReadOnlySet<string>?, IReadOnlySet<string>?>? _turnAborted;
+    private readonly Action<string, string, bool, IReadOnlySet<string>?, IReadOnlySet<string>?, string?>? _turnAborted;
     private readonly Action<string, TerminalSession?>? _sessionClosed;
     private readonly Action<string, IReadOnlySet<string>?, IReadOnlySet<string>?>? _sessionRetired;
     private readonly Action<string, string>? _linkStopped;
@@ -49,7 +49,7 @@ internal sealed class TerminalSessionProvider : ICollabSessionProvider
         ISignalHub? signals,
         IItemActivityService? activity,
         Action<string, string, CollabTurnRef?> turnEnded,
-        Action<string, string, bool, IReadOnlySet<string>?, IReadOnlySet<string>?>? turnAborted = null,
+        Action<string, string, bool, IReadOnlySet<string>?, IReadOnlySet<string>?, string?>? turnAborted = null,
         Action<string, TerminalSession?>? sessionClosed = null,
         Action<string, IReadOnlySet<string>?, IReadOnlySet<string>?>? sessionRetired = null,
         Action<string, string>? linkStopped = null,
@@ -286,17 +286,14 @@ internal sealed class TerminalSessionProvider : ICollabSessionProvider
     {
         if (_turnAborted is null) return;
         if (_tabs?.Invoke()?.Find(itemId) is Terminals.TerminalTabView) return;
-        var code = exit.ExitCode ?? (exit.Signal is { } sig ? 128 + sig : null);
-        var reason = code is { } exitCode
-            ? $"Terminal session exited unexpectedly (code {exitCode})."
-            : "Terminal session exited unexpectedly.";
+        var reason = CollabTerminalExit.Describe(exit);
         var isCurrentLink = ReferenceEquals(_terminals?.Find(itemId), session)
             && session.Generation == exitedGeneration
             && string.Equals(session.CurrentLinkId, exitedLinkId, StringComparison.Ordinal);
         if (isCurrentLink)
         {
             (_sessions.Find(itemId) as TerminalCollabSession)?.TakeAcceptedDeliveries(session, exitedGeneration);
-            _turnAborted(itemId, reason, true, null, null);
+            _turnAborted(itemId, reason, true, null, null, CollabExitReasons.ProcessExited);
             return;
         }
         var exitedDeliveries = CollectRetiredDeliveries(itemId, session, exitedGeneration);
@@ -305,7 +302,7 @@ internal sealed class TerminalSessionProvider : ICollabSessionProvider
             : null;
         if (exitedDeliveries is { Count: > 0 } || exitedLinks is { Count: > 0 })
         {
-            _turnAborted(itemId, reason, true, exitedDeliveries, exitedLinks);
+            _turnAborted(itemId, reason, true, exitedDeliveries, exitedLinks, CollabExitReasons.ProcessExited);
         }
     }
 

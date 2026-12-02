@@ -190,14 +190,12 @@ public partial class TerminalTabView : UserControl, ITabContent
     {
         var code = e.ExitCode;
         Services.CrashBreadcrumbs.Record("terminal:exit", $"code={code?.ToString(System.Globalization.CultureInfo.InvariantCulture) ?? "null"} current={e.IsCurrentLink}");
-        var reason = code is { } exitCode
-            ? $"Terminal session exited unexpectedly (code {exitCode})."
-            : "Terminal session exited unexpectedly.";
+        var reason = Collab.CollabTerminalExit.Describe(new Octopus.Core.Terminals.TerminalExit(e.ExitCode, null));
         if (!e.IsCurrentLink)
         {
             if (Model is { } staleModel && !string.IsNullOrWhiteSpace(e.LinkId))
             {
-                NotifyCollabAborted(staleModel.Item.Id, reason, onlyOwnerLinkId: e.LinkId);
+                NotifyCollabAborted(staleModel.Item.Id, reason, Collab.CollabExitReasons.ProcessExited, onlyOwnerLinkId: e.LinkId);
             }
             return;
         }
@@ -211,7 +209,7 @@ public partial class TerminalTabView : UserControl, ITabContent
             && code is not (null or 0)
             && Environment.TickCount64 - _startedAt <= ResumeFailureWindow.TotalMilliseconds)
         {
-            NotifyCollabAborted(model.Item.Id, reason);
+            NotifyCollabAborted(model.Item.Id, reason, Collab.CollabExitReasons.ProcessExited);
             // Clear any stale saved session id so the next restart does not hit the same dead session again.
             if (!string.IsNullOrWhiteSpace(model.Item.Launch?.SessionId))
             {
@@ -242,17 +240,17 @@ public partial class TerminalTabView : UserControl, ITabContent
         }
         if (Model is { } ended)
         {
-            NotifyCollabAborted(ended.Item.Id, reason);
+            NotifyCollabAborted(ended.Item.Id, reason, Collab.CollabExitReasons.ProcessExited);
         }
     }
 
-    private static void NotifyCollabAborted(string itemId, string reason, string? onlyOwnerLinkId = null)
+    private static void NotifyCollabAborted(string itemId, string reason, string? exitReason = null, string? onlyOwnerLinkId = null)
     {
         var collab = AppHost.Services.GetService(typeof(Collab.ICollabCoordinator)) as Collab.ICollabCoordinator;
         var ownerLinks = !string.IsNullOrWhiteSpace(onlyOwnerLinkId)
             ? new HashSet<string>(StringComparer.Ordinal) { onlyOwnerLinkId }
             : null;
-        collab?.NotifySessionAborted(itemId, reason, failed: true, onlyOwnerLinkIds: ownerLinks);
+        collab?.NotifySessionAborted(itemId, reason, failed: true, onlyOwnerLinkIds: ownerLinks, exitReason: exitReason);
     }
 
     private void ApplyFont()

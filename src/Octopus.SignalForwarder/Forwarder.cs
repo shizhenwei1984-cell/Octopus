@@ -33,7 +33,7 @@ internal static class Forwarder
             ? options.ArgumentPayload ?? ""
             : await ReadPayloadAsync(stdin);
 
-        if (environment.Endpoint is { Length: > 0 } endpoint && payload.Length > 0)
+        if (environment.Endpoint is { Length: > 0 } endpoint && (payload.Length > 0 || options.Mode == ForwarderMode.Hook))
         {
             var now = clock?.Invoke() ?? DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
             throttle ??= SignalThrottle.ForCurrentUser();

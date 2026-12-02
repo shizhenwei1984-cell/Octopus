@@ -1,5 +1,6 @@
 using System.Text.Json.Nodes;
 using Octopus.Core.Agents;
+using Octopus.Core.Terminals;
 
 namespace Octopus.App.Collab;
 
@@ -138,6 +139,18 @@ public static class CollabExitReasons
     public const string Blocked = "blocked";
     /// <summary>The result could not be attributed or recovered; a person should check the session.</summary>
     public const string Ambiguous = "ambiguous_terminal_output";
+}
+
+public static class CollabTerminalExit
+{
+    public static string Describe(TerminalExit exit) => exit.Signal is { } signal
+        ? $"Terminal session was terminated by signal {signal} before the task reported a result."
+        : exit.ExitCode switch
+        {
+            0 => "Terminal session ended normally before the task reported a result (code 0).",
+            { } code => $"Terminal session exited unexpectedly before the task reported a result (code {code}).",
+            _ => "Terminal session ended before the task reported a result.",
+        };
 }
 
 public sealed class CollabTaskRecord

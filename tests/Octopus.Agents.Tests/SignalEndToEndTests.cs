@@ -138,6 +138,30 @@ public sealed class SignalEndToEndTests : IDisposable
     }
 
     [Fact]
+    public async Task Agy_stop_hook_reaches_the_hub_even_when_stdin_is_empty()
+    {
+        Assert.SkipWhen(OperatingSystem.IsWindows(), "/bin/sh and a Unix socket");
+        var forwarder = Forwarder();
+        Assert.SkipWhen(forwarder is null, "octopus-signal is not built (dotnet build src/Octopus.SignalForwarder)");
+        Assert.True(_hub.Start());
+        var planner = new SignalAttachPlanner(new TestPaths(_root.Path));
+        var attachment = planner.Plan(new SignalAttachRequest(
+            Builtins.Get("agy"), "item-agy", forwarder!, _hub.Endpoint, "1.5.21", new Dictionary<string, string> { ["HOME"] = _home }));
+        var hooks = JsonElement.Parse(File.ReadAllText(Path.Combine(_home, ".gemini", "config", "hooks.json"))).GetProperty("octopus");
+        var command = hooks.GetProperty("Stop")[0].GetProperty("command").GetString()!;
+        var (subscription, first) = Next(_hub, "agy", "stop");
+        using var _ = subscription;
+
+        var (exitCode, output) = await RunShellAsync(command, "", AgentEnvironment(attachment));
+
+        Assert.Equal(0, exitCode);
+        Assert.Equal("{}", output);
+        var signal = await first;
+        Assert.Equal("item-agy", signal.ItemId);
+        Assert.Equal("", signal.Payload);
+    }
+
+    [Fact]
     public async Task OpenCode_plugin_forwards_declared_events_to_the_hub()
     {
         Assert.SkipWhen(OperatingSystem.IsWindows(), "Unix socket");
