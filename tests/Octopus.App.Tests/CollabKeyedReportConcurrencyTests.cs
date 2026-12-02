@@ -240,6 +240,16 @@ public sealed class CollabKeyedReportConcurrencyTests
 
     private static string Str(JsonNode node, string key) => node[key]!.GetValue<string>();
 
+    private static async Task WaitForStoreFileAsync(Fixture fixture, CancellationToken ct)
+    {
+        var path = fixture.Store.FilePath;
+        for (var i = 0; i < 200 && !File.Exists(path); i++)
+        {
+            await Task.Delay(25, ct);
+        }
+        Assert.True(File.Exists(path), $"Timed out waiting for the initial collaboration ledger save: {path}");
+    }
+
     private static JsonNode Named(JsonObject view, string listKey, string idKey, string id) =>
         view[listKey]!.AsArray().Single(item => item![idKey]!.GetValue<string>() == id)!;
 
@@ -541,6 +551,7 @@ public sealed class CollabKeyedReportConcurrencyTests
         var peer0 = peerBridge.Deliveries.Count;
 
         await Task.Delay(550, ct);
+        await WaitForStoreFileAsync(f, ct);
         var initialBytes = File.ReadAllBytes(f.Store.FilePath);
         f.Paths.BlockNextSave();
         f.Paths.ThrowFromBarrier = mode == "failure";
