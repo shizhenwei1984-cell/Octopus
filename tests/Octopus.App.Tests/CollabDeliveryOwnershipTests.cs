@@ -1027,6 +1027,8 @@ public sealed class CollabDeliveryOwnershipTests
 
         Assert.Contains(acp!.SentPrompts, p => p.Text == "steer one");
         Assert.Contains(acp.SentPrompts, p => p.Text == "steer two");
+        // Turn pumping observes the UI before the coordinator's asynchronous report write publishes the task status.
+        await WaitUntilAsync(() => coordinator.GetTasksForItem(parent.Id).Single(t => t.TaskId == task1).Status == CollabTaskStatus.Completed, ct);
         Assert.Equal(CollabTaskStatus.Completed, coordinator.GetTasksForItem(parent.Id).Single(t => t.TaskId == task1).Status);
     }
 
