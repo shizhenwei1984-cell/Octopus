@@ -1118,7 +1118,7 @@ public sealed partial class AgentComposerCapabilities : ObservableObject
         }
     }
 
-    private static bool IsEffortOption(AcpSessionConfigOption opt) =>
+    internal static bool IsEffortOption(AcpSessionConfigOption opt) =>
         string.Equals(opt.Category, "thought_level", StringComparison.OrdinalIgnoreCase)
         || string.Equals(opt.Category, "reasoning_effort", StringComparison.OrdinalIgnoreCase)
         || string.Equals(opt.Category, "effort", StringComparison.OrdinalIgnoreCase)

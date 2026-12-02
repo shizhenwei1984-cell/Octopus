@@ -128,6 +128,54 @@ public sealed class AgentGuiAcpWireTests
         }
     }
 
+    [AvaloniaFact]
+    public async Task Devin_v1_launch_effort_uses_the_session_config_snapshot_while_the_composer_is_still_rebuilding()
+    {
+        var tempDir = Directory.CreateTempSubdirectory("octopus-devin-wire-").FullName;
+        var wire = new DevinV1WireSession.Server(rejectThoughtLevelWrite: false, initialThoughtLevel: "low", deferEffortConfig: true, suppressConfigOptionUpdateEvents: true);
+        var factory = AppHost.Get<FakeAcpSessionFactory>();
+        factory.CreateOverride = (plan, callbacks) => new DevinV1WireSession(plan, callbacks, wire);
+        AppHost.Get<IAgentScanner>().Current.Installations.Add(new AgentInstallation { AgentId = "devin", Path = "/usr/local/bin/devin" });
+
+        var project = AppHost.Get<IProjectService>().AddProject(tempDir, "devin-wire");
+        var item = AppHost.Get<IItemOpener>().OpenAgent("devin", new AgentLaunchOptions
+        {
+            Model = "swe-2-1-medium",
+            Effort = "xhigh",
+            Surface = AgentSurface.Gui,
+            Prompt = "reply with the wire marker",
+        })!;
+        var view = Assert.IsType<AgentGuiTabView>(AppHost.Get<ITabContentRegistry>().GetOrCreate(project, item));
+        var vm = Assert.IsType<AgentGuiTabViewModel>(view.DataContext);
+        var window = new Window { Width = 1000, Height = 700, Content = view };
+        window.Show();
+        try
+        {
+            await WaitUntilAsync(
+                () => wire.Calls.Any(c => c.Method == "session/prompt") && vm.State == AgentGuiState.Ready,
+                "the first prompt did not complete through the wire fixture");
+
+            Assert.Null(vm.Composer.EffortConfigId);
+            Assert.Equal(
+                ["initialize", "session/new", "session/set_config_option", "session/set_config_option", "session/prompt"],
+                wire.OrderedMethods().ToArray());
+            var effortWrite = wire.Calls.Last(c => c.Method == "session/set_config_option");
+            Assert.Equal("thought_level", effortWrite.ConfigId);
+            Assert.Equal("xhigh", effortWrite.Value);
+            Assert.Null(effortWrite.Type);
+        }
+        finally
+        {
+            factory.CreateOverride = null;
+            await vm.CloseAsync();
+            vm.Dispose();
+            window.Close();
+            Dispatcher.UIThread.RunJobs();
+            await wire.DisposeAsync();
+            try { Directory.Delete(tempDir, true); } catch (IOException) { }
+        }
+    }
+
     /// <summary>An <see cref="IAcpSession"/> backed by the production runtime/parser, with the agent replaced by the wire server.</summary>
     private sealed class DevinV1WireSession : IAcpSession
     {
@@ -161,7 +209,13 @@ public sealed class AgentGuiAcpWireTests
                     OnFormElicitationRequest = callbacks.OnFormElicitationRequest,
                     OnUrlElicitationRequest = callbacks.OnUrlElicitationRequest,
                 });
-            _runtime.EventReceived += evt => EventReceived?.Invoke(evt);
+            _runtime.EventReceived += evt =>
+            {
+                if (!server.SuppressConfigOptionUpdateEvents || evt is not AcpConfigOptionsUpdatedEvent)
+                {
+                    EventReceived?.Invoke(evt);
+                }
+            };
         }
 
         public event Action<AcpRuntimeEvent>? EventReceived;
@@ -191,6 +245,8 @@ public sealed class AgentGuiAcpWireTests
         public sealed class Server : IAsyncDisposable
         {
             private readonly bool _rejectThoughtLevelWrite;
+            private readonly bool _deferEffortConfig;
+            private readonly bool _suppressConfigOptionUpdateEvents;
             private readonly object _gate = new();
             private readonly List<Call> _calls = [];
             private string _mode = "ask";
@@ -199,11 +255,15 @@ public sealed class AgentGuiAcpWireTests
             private AnonymousPipeServerStream? _output;
             private Task? _task;
 
-            public Server(bool rejectThoughtLevelWrite, string initialThoughtLevel)
+            public Server(bool rejectThoughtLevelWrite, string initialThoughtLevel, bool deferEffortConfig = false, bool suppressConfigOptionUpdateEvents = false)
             {
                 _rejectThoughtLevelWrite = rejectThoughtLevelWrite;
+                _deferEffortConfig = deferEffortConfig;
+                _suppressConfigOptionUpdateEvents = suppressConfigOptionUpdateEvents;
                 _thoughtLevel = initialThoughtLevel;
             }
+
+            public bool SuppressConfigOptionUpdateEvents => _suppressConfigOptionUpdateEvents;
 
             public IReadOnlyList<Call> Calls
             {
@@ -222,17 +282,24 @@ public sealed class AgentGuiAcpWireTests
                 _task = Task.Run(RunAsync);
             }
 
-            private JsonArray ConfigOptions() => new()
+            private JsonArray ConfigOptions(bool includeEffort = true)
             {
-                Select("mode", "mode", _mode, new JsonArray(
-                    new JsonObject { ["value"] = "ask", ["name"] = "Ask" },
-                    new JsonObject { ["value"] = "smart", ["name"] = "Smart" })),
-                Select("model", "model", "swe-2-1-medium", new JsonArray(
-                    new JsonObject { ["value"] = "swe-2-1-medium", ["name"] = "SWE 2.1 Medium" })),
-                Select("thought_level", "thought_level", _thoughtLevel, new JsonArray()),
-                Select("speed", "model_config", "normal", new JsonArray(
-                    new JsonObject { ["value"] = "normal", ["name"] = "Normal" })),
-            };
+                var config = new JsonArray
+                {
+                    Select("mode", "mode", _mode, new JsonArray(
+                        new JsonObject { ["value"] = "ask", ["name"] = "Ask" },
+                        new JsonObject { ["value"] = "smart", ["name"] = "Smart" })),
+                    Select("model", "model", "swe-2-1-medium", new JsonArray(
+                        new JsonObject { ["value"] = "swe-2-1-medium", ["name"] = "SWE 2.1 Medium" })),
+                };
+                if (includeEffort)
+                {
+                    config.Add(Select("thought_level", "thought_level", _thoughtLevel, new JsonArray()));
+                }
+                config.Add(Select("speed", "model_config", "normal", new JsonArray(
+                    new JsonObject { ["value"] = "normal", ["name"] = "Normal" })));
+                return config;
+            }
 
             private static JsonObject Select(string id, string category, string current, JsonArray options) => new()
             {
@@ -260,7 +327,15 @@ public sealed class AgentGuiAcpWireTests
                         string? configId = null;
                         string? value = null;
                         string? type = null;
+                        if (method == "session/set_config_option")
+                        {
+                            var p = root.GetProperty("params");
+                            configId = p.GetProperty("configId").GetString();
+                            value = p.TryGetProperty("value", out var valueEl) && valueEl.ValueKind == JsonValueKind.String ? valueEl.GetString() : null;
+                            type = p.TryGetProperty("type", out var typeEl) ? typeEl.GetString() : null;
+                        }
                         JsonObject response;
+                        lock (_gate) _calls.Add(new Call(method, configId, value, type));
                         if (method == "initialize")
                         {
                             response = Result(id, new JsonObject
@@ -275,15 +350,11 @@ public sealed class AgentGuiAcpWireTests
                             response = Result(id, new JsonObject
                             {
                                 ["sessionId"] = "devin-wire-session",
-                                ["configOptions"] = ConfigOptions(),
+                                ["configOptions"] = ConfigOptions(includeEffort: !_deferEffortConfig),
                             });
                         }
                         else if (method == "session/set_config_option")
                         {
-                            var p = root.GetProperty("params");
-                            configId = p.GetProperty("configId").GetString();
-                            value = p.TryGetProperty("value", out var valueEl) && valueEl.ValueKind == JsonValueKind.String ? valueEl.GetString() : null;
-                            type = p.TryGetProperty("type", out var typeEl) ? typeEl.GetString() : null;
                             if (configId == "thought_level" && _rejectThoughtLevelWrite)
                             {
                                 response = new JsonObject
@@ -314,7 +385,6 @@ public sealed class AgentGuiAcpWireTests
                             };
                         }
 
-                        lock (_gate) _calls.Add(new Call(method, configId, value, type));
                         await writer.WriteLineAsync(response.ToJsonString());
                     }
                 }
