@@ -224,7 +224,8 @@ jobs:
         shell: pwsh
         env:
           WINDOWS_CERTIFICATE_PASSWORD: ${{ secrets.WINDOWS_CERTIFICATE_PASSWORD }}
-        run: & ./tools/sign-windows.ps1 -SourceDir build/win-x64 -CertificatePath $env:AUTHENTICODE_PFX
+        run: |
+          & ./tools/sign-windows.ps1 -SourceDir build/win-x64 -CertificatePath $env:AUTHENTICODE_PFX
 
       - name: Portable zip
         shell: pwsh
