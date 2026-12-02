@@ -222,6 +222,7 @@ internal sealed class TerminalCollabSession(
                 var baseline = term.ReadText().Length;
                 var block = request.PromptText.Replace("\r\n", "\n", StringComparison.Ordinal).Trim();
                 string commitPayload;
+                var completeLandedPaste = term.CachedInputModes.BracketedPaste && request.CompleteLandedPaste;
                 if (term.CachedInputModes.BracketedPaste)
                 {
                     if (!term.TryEnqueueCollabWrite($"\x1b[200~{block}\x1b[201~", generation, linkedToken, assignTurnOrder: false, out _, out var pasteCompletion))
@@ -243,9 +244,10 @@ internal sealed class TerminalCollabSession(
                     }
                     // The paste reached the PTY: if the submit never does, the link is left fenced for explicit recovery.
                     submissionScope!.MarkPasteLanded();
-                    linkedToken.ThrowIfCancellationRequested();
-                    await Task.Delay(60, linkedToken).ConfigureAwait(false);
-                    linkedToken.ThrowIfCancellationRequested();
+                    var commitCancellation = completeLandedPaste ? disposeToken : linkedToken;
+                    commitCancellation.ThrowIfCancellationRequested();
+                    await Task.Delay(60, commitCancellation).ConfigureAwait(false);
+                    commitCancellation.ThrowIfCancellationRequested();
                     commitPayload = "\r";
                 }
                 else
@@ -253,7 +255,7 @@ internal sealed class TerminalCollabSession(
                     commitPayload = block.Replace("\n", " ", StringComparison.Ordinal) + "\r";
                 }
 
-                if (request.ShouldCommit is not null && !request.ShouldCommit()) return false;
+                if (!completeLandedPaste && request.ShouldCommit is not null && !request.ShouldCommit()) return false;
 
                 PendingTerminalTurn reservation;
                 DeliveryTicket? ticket = null;
@@ -268,7 +270,7 @@ internal sealed class TerminalCollabSession(
                     }
                     initialConsumed = SyncSessionAndManualTurnsLocked(term, generation, baseline);
                     var submittedAtMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
-                    if (!term.TryEnqueueCollabWrite(commitPayload, generation, linkedToken, assignTurnOrder: true, out var turnOrder, out commitCompletion))
+                    if (!term.TryEnqueueCollabWrite(commitPayload, generation, completeLandedPaste ? disposeToken : linkedToken, assignTurnOrder: true, out var turnOrder, out commitCompletion))
                     {
                         reservation = default;
                     }

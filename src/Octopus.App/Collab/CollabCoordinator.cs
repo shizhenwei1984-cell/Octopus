@@ -6020,7 +6020,8 @@ public sealed class CollabCoordinator : ICollabCoordinator, ICollabToolHandler, 
             DeliveryId: deliveryId,
             ExpectReply: expectReply,
             ShouldCommit: ShouldCommit,
-            RequireIdle: requireIdle);
+            RequireIdle: requireIdle,
+            CompleteLandedPaste: wakeup is not null && !expectReply);
 
         var delivered = false;
         var cancelledByDeliverySignal = false;

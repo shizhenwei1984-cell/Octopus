@@ -499,6 +499,52 @@ public sealed class CollabDeliveryOwnershipTests
     }
 
     [AvaloniaFact, FreshApp]
+    public async Task Terminal_complete_landed_paste_ignores_revocation_after_the_paste()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var conn = new ControlledTerminalConnection();
+        var factory = new SingleConnectionFactory(conn);
+        var registry = new TerminalSessionRegistry();
+        var session = registry.GetOrStart(
+            "term-after-paste",
+            new LaunchSpec("sh", [], Path.GetTempPath(), new Dictionary<string, string>()),
+            factory,
+            new TerminalSize(80, 24, 0, 0),
+            TerminalPalettes.Dark,
+            ColorScheme.Dark,
+            100,
+            out _);
+
+        conn.Emit("\x1b[?2004h");
+        await WaitUntilAsync(() => session.CachedInputModes.BracketedPaste, ct);
+        var bridge = new TerminalCollabSession("term-after-paste", "codex", "CLI", Path.GetTempPath(), registry, activity: null);
+        var commitRevoked = false;
+        using var cancelAfterPaste = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        conn.WriteHandler = (_, _) =>
+        {
+            commitRevoked = true;
+            cancelAfterPaste.Cancel();
+            return ValueTask.CompletedTask;
+        };
+
+        var delivered = await bridge.DeliverCollabPromptAsync(
+            new CollabDeliveryRequest(
+                "wake notification",
+                "t-wake",
+                TaskId: null,
+                DeliveryId: "wkp-wake",
+                ExpectReply: false,
+                ShouldCommit: () => !commitRevoked,
+                CompleteLandedPaste: true),
+            cancelAfterPaste.Token);
+
+        Assert.True(delivered);
+        Assert.Equal(["\x1b[200~wake notification\x1b[201~", "\r"], conn.Written);
+        Assert.Null(session.GetPendingInputRecovery());
+        await registry.CloseAsync("term-after-paste");
+    }
+
+    [AvaloniaFact, FreshApp]
     public async Task Stale_unaccepted_delivery_is_rejected_cleanly_without_leaving_corrupted_pending()
     {
         var ct = TestContext.Current.CancellationToken;
@@ -2206,6 +2252,105 @@ public sealed class CollabDeliveryOwnershipTests
             Assert.Equal(CollabTaskStatus.Cancelled, Status(retiredTaskId));
             Assert.Equal(CollabTaskStatus.Cancelled, Status(freshTaskId));
             Assert.Equal(CollabTaskStatus.Cancelled, Status(explicitTaskId));
+        }
+        finally
+        {
+            await registry.CloseAllAsync();
+            projects.RemoveProject(project.Id);
+        }
+    }
+
+    [AvaloniaFact, FreshApp]
+    public async Task Terminal_wakeup_consumed_while_paste_lands_still_commits_once_and_later_report_wake_is_accepted()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var projects = AppHost.Get<IProjectService>();
+        var project = projects.AddProject(Directory.CreateTempSubdirectory("octopus-wake-after-paste-").FullName);
+        var caller = new ProjectItem { Kind = ProjectItemKind.Agent, AgentId = "codex", Title = "CLI Caller", Surface = AgentSurface.Terminal };
+        var worker = new ProjectItem { Kind = ProjectItemKind.Agent, AgentId = "claude", Title = "Worker", Surface = AgentSurface.Gui };
+        projects.AddItem(project, caller);
+        projects.AddItem(project, worker, activate: false);
+
+        var coordinator = (CollabCoordinator)AppHost.Get<ICollabCoordinator>();
+        coordinator.RegisterGuiSession(new RecordingBridge(worker.Id, "claude", worker.Title, project.Path));
+
+        var conn = new ControlledTerminalConnection();
+        var pasteStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var releaseFirstPaste = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var pasteWrites = 0;
+        conn.WriteHandler = (data, _) =>
+        {
+            var text = Encoding.UTF8.GetString(data.Span);
+            if (text.StartsWith("\x1b[200~", StringComparison.Ordinal) && Interlocked.Increment(ref pasteWrites) == 1)
+            {
+                pasteStarted.TrySetResult();
+                return new ValueTask(releaseFirstPaste.Task);
+            }
+            return ValueTask.CompletedTask;
+        };
+
+        var registry = AppHost.Get<TerminalSessionRegistry>();
+        var session = registry.GetOrStart(
+            caller.Id,
+            new LaunchSpec("sh", [], project.Path, new Dictionary<string, string>()),
+            new SingleConnectionFactory(conn),
+            new TerminalSize(80, 24, 0, 0),
+            TerminalPalettes.Dark,
+            ColorScheme.Dark,
+            1000,
+            out _);
+
+        try
+        {
+            conn.Emit("\x1b[?2004h");
+            await WaitUntilAsync(() => session.CachedInputModes.BracketedPaste, ct);
+
+            var delegated = await coordinator.CallToolAsync(
+                caller.Id,
+                "delegate_task",
+                new JsonObject { ["target"] = worker.Id, ["title"] = "Consumed wake", ["goal"] = "Consumed wake" },
+                ct);
+            var threadId = Body(delegated)["thread_id"]!.GetValue<string>();
+
+            var replyTask = coordinator.CallToolAsync(
+                worker.Id,
+                "reply_thread",
+                new JsonObject { ["thread_id"] = threadId, ["message"] = "Done", ["status"] = "agreed" },
+                ct);
+            await pasteStarted.Task.WaitAsync(TimeSpan.FromSeconds(5), ct);
+
+            var read = await coordinator.CallToolAsync(
+                caller.Id,
+                "read_session",
+                new JsonObject { ["target_session_id"] = worker.Id },
+                ct);
+            Assert.Null(read["isError"]);
+            releaseFirstPaste.SetResult();
+
+            var reply = Body(await replyTask.WaitAsync(TimeSpan.FromSeconds(5), ct));
+            Assert.Equal("delivered", reply["delivery"]!.GetValue<string>());
+            Assert.Contains(conn.Written, w => w == "\r");
+            Assert.Null(session.GetPendingInputRecovery());
+
+            var now = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+            AppHost.Get<ISignalHub>().Publish(new AgentSignal("codex", "turn-complete", caller.Id, "", now, now, "{}"));
+            await WaitUntilAsync(() => coordinator.ActiveWakeupCount == 0, ct);
+
+            var second = await coordinator.CallToolAsync(
+                caller.Id,
+                "delegate_task",
+                new JsonObject { ["target"] = worker.Id, ["title"] = "Successor wake", ["goal"] = "Successor wake" },
+                ct);
+            var secondThreadId = Body(second)["thread_id"]!.GetValue<string>();
+            var secondReply = Body(await coordinator.CallToolAsync(
+                worker.Id,
+                "reply_thread",
+                new JsonObject { ["thread_id"] = secondThreadId, ["message"] = "Done again", ["status"] = "agreed" },
+                ct));
+
+            Assert.Equal("delivered", secondReply["delivery"]!.GetValue<string>());
+            Assert.True(conn.Written.Count(w => w.Contains("Collab Reply", StringComparison.Ordinal)) >= 2);
+            Assert.Null(session.GetPendingInputRecovery());
         }
         finally
         {
