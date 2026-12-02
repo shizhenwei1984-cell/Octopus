@@ -8,7 +8,7 @@ public sealed class BasicCommandTemplateTests
     [Fact]
     public async Task Stock_template_notification_matches_the_host_contract()
     {
-        await using var harness = new Harness();
+        await using var harness = new Harness(captureNotifications: true);
         var source = TemplateDirectory();
         var target = Path.Combine(harness.BuiltinRoot, "acme.hello");
         Directory.CreateDirectory(target);

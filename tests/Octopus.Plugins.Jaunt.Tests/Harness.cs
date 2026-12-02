@@ -23,7 +23,13 @@ public sealed class Harness : IAsyncDisposable, IAppPaths
     public PluginPaths Paths => new(this);
     public InMemorySettingsStore Settings { get; } = new();
     public MemoryState State { get; } = new();
-    public CapturingModule Captured { get; } = new();
+    public CapturingModule Captured { get; }
+
+    public Harness(bool captureNotifications = false)
+    {
+        Captured = new CapturingModule(captureNotifications);
+    }
+
     public UsageRegistry Usage => _usage ??= new UsageRegistry(Paths);
     private UsageRegistry? _usage;
     /// <summary>Opens the models.dev catalog for <see cref="Prices"/>; by default a tiny one, never the network.</summary>
@@ -126,6 +132,13 @@ public sealed class MemoryState : IPluginStateStore
 /// <summary>Stands in for the app's modules: records view updates and answers a test request.</summary>
 public sealed class CapturingModule : IPluginApiModule
 {
+    private readonly bool _captureNotifications;
+
+    public CapturingModule(bool captureNotifications)
+    {
+        _captureNotifications = captureNotifications;
+    }
+
     public ConcurrentQueue<(string Plugin, string Method, JsonNode? Args)> Notifications { get; } = new();
 
     public void Register(PluginApiRouter router)
@@ -134,12 +147,15 @@ public sealed class CapturingModule : IPluginApiModule
         {
             router.Notify(method, call => Notifications.Enqueue((call.Plugin.Id, call.Method, call.Args?.DeepClone())));
         }
-        router.Request("notifications.show", (call, _) =>
+        if (_captureNotifications)
         {
-            call.Plugin.Grants.Require("notifications");
-            Notifications.Enqueue((call.Plugin.Id, call.Method, call.Args?.DeepClone()));
-            return Task.FromResult(PluginReply.Empty);
-        });
+            router.Request("notifications.show", (call, _) =>
+            {
+                call.Plugin.Grants.Require("notifications");
+                Notifications.Enqueue((call.Plugin.Id, call.Method, call.Args?.DeepClone()));
+                return Task.FromResult(PluginReply.Empty);
+            });
+        }
         router.Request("test.echo", (call, _) => Task.FromResult(new PluginReply(call.Json, call.Text)));
         router.Request("test.secret", (call, _) =>
         {
