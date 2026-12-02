@@ -4,10 +4,10 @@ export function activate(ctx) {
   ctx.log.info('acme.hello activated');
   ctx.subscriptions.push(
     commands.register('acme.hello.run', async () => {
-      await notifications.show({
-        title: 'Hello from Octopus Plugin',
-        body: 'Your Jaunt ES module plugin is running!',
-      });
+      await notifications.show(
+        'Hello from Octopus Plugin',
+        'Your Jaunt ES module plugin is running!'
+      );
     })
   );
 }

@@ -250,8 +250,9 @@ ctx.subscriptions.push(item);
 
 ### 4.3 Views, Panels, Editors, Top Indicators & Declarative `ui`
 
-- `views.register(viewId, provider)`, `editors.register(editorId, provider)`
+- `views.register(viewId, provider)`
 - `panels.register(panelId, provider)`, `panels.setBadge(panelId, text, options)`, `await panels.open(panelId)`
+- `editors.register(editorId, provider)` is present in the SDK and manifest schema, but is **not handled by the current desktop host**: no host path opens a contributed editor, and the `document.*` calls made by the SDK's document object have no router handlers. Do not treat editor contributions as usable yet.
 - `indicators.create(id)` (top-right toolbar indicator + popover)
 - Declarative UI primitives: `ui.column`, `ui.row`, `ui.text`, `ui.button`, `ui.iconButton`, `ui.badge`, `ui.progress`, `ui.divider`, `ui.tabs`, `ui.emptyState`, `ui.input`, `ui.select`, `ui.switch`, `ui.card`, `ui.state(initial)`, `ui.toast(message, options)`, `ui.confirm(...)`, `ui.prompt(...)`, `ui.pick(...)`.
 
@@ -318,9 +319,30 @@ Native Skottie renders vectors without loading external images or fonts. Image-b
 
 - **`projects`**: `projects.current`, `projects.onDidChangeCurrent(cb)`, `projects.onDidChangeProjects(cb)`, `await projects.all()`, `await projects.groups()`, `await projects.items(projectId?)`, `await projects.select(projectId)`, `await projects.setHidden(projectId, hidden)`, `await projects.activateItem(itemId)` (list/mutations require `projects`).
 - **`workspace`**: `workspace.activeItem`, `workspace.items(projectId?)`, `openFile`, `openView`, `activate`, `close`.
-- **`fs`**: `fs.data`, `fs.tmp`, `fs.project`, `fs.external`, `fs.agentData`, `fs.picked` (`readText`, `writeText`, `readDir`, `stat`, `exists`, `delete`).
-- **`net.fetch(url, init)`**, **`process.run(program, args, options)`**, **`git`**, **`secrets`**, **`config`**, **`devices`**, **`system`**, **`terminals`**, **`clipboard`**, **`notifications`**, **`shell.open`**, **`l10n`**, **`scheduler`**, **`permissions`**.
+- **`fs`**: scoped file access through `stat`, `exists`, `list`, `readText`, `readBytes`, `isBinary`, `writeText`, `writeBytes`, `appendText`, `createDirectory`, `rename`, `copy`, `delete`, `watch`, `findFiles`, `searchNames`, `searchText`, `readLines`, `tail`, `scanJsonLines`, `scanUsageDb`, `statMany`, `scopes`, and `requestAccess`. There are no `fs.data`, `fs.tmp`, `fs.project`, `fs.external`, `fs.agentData`, or `fs.picked` namespace objects in the ES module; use `ctx.dataPath` / `ctx.tmpPath` plus the declared permission scopes.
+- **`net.fetch(url, init)`**, **`process.run(program, args, options)`**, **`git`**, **`secrets`**, **`config`**, **`devices`**, **`system`**, **`clipboard`**, **`notifications`**, **`shell.open`**, **`l10n`**, **`scheduler`**, and **`permissions`** are handled by the current desktop host.
+- **`notifications.show(title, body, options?)` takes positional strings**, not an object: `await notifications.show('Title', 'Body')`.
 - **`env`**: `env.appVersion` (Octopus desktop version), `env.apiVersion` (`0`), `env.engineVersion` (independent Plugin Engine semver, currently `"2.1.0"`), `env.platform`, `env.language`, `env.isDev`, `env.onDidChangeLanguage(cb)`.
+
+### 6.1 Current handled vs export-only API boundary
+
+This boundary is the current desktop host implementation, not a promise of future API stability. The SDK may keep an export as a forward-compatible surface before the host implements it. An unimplemented `request` rejects with `OctopusError` code `Unsupported`; an unimplemented fire-and-forget `notify` is only logged by the host, and an event subscription with no emitter never fires.
+
+| Surface | Current host status |
+| --- | --- |
+| `terminals.*` | **Export-only / unimplemented.** `terminals.list()`, `getScreenText()`, `sendText()`, and `create()` have no router handlers and reject `Unsupported`; no host module emits `terminals.opened`, `closed`, `title`, `cwd`, `command`, or `bell`. |
+| `fs.open(path, mode)` and `fs.handle.*` | **Export-only / unimplemented.** `fs.open`, `fs.handle.read`, `fs.handle.write`, and `fs.handle.close` have no router handlers. Use the bounded whole-file, line, tail, search, or scan APIs above. |
+| `workers.spawn()` | **Explicitly unsupported in the SDK.** It throws `OctopusError` code `Unsupported` locally before any host call. |
+| `tasks.registerProvider()` | **Export-only / unimplemented.** `tasks.register`, `tasks.unregister`, and `tasks.refresh` have no host handlers. |
+| `decorations.*` | **Export-only / unimplemented.** File decoration registration, refresh, item decorations, and project badges have no host handlers. |
+| `agents.registerStatusProvider()` | **Export-only / unimplemented.** `status.register` and `status.unregister` have no host handlers. Other documented `agents` hooks/providers listed in §3 are separate and are handled. |
+| `editors.register()` / `document.*` | **Manifest/export surface without a host consumer.** The current host never opens contributed editors; `document.readText`, `readBytes`, `writeText`, and `writeBytes` have no router handlers. |
+| `sidebar.registerLayout()` / `registerSection()` | **Handled** for declared layouts/sections. The imperative `sidebar.refresh()` notification is currently unhandled, so model refreshes through host re-rendering or state invalidation rather than depending on that call. |
+| `views`, `panels`, `statusBar`, `indicators`, `layout`, `sessions`, `mcp`, agent launch/context/approval providers | **Handled** subject to their manifest contributions, permissions, and the desktop-only constraints documented above. |
+
+Event caveat: `settings.onDidChange`, `git.onDidChange`, `view` focus events, editor `document.*` events, and all `terminals.*` events currently have no host emitter even where related snapshot/request APIs exist. Project, workspace, app state/wake, theme appearance, language, configuration, permission, device, usage, layout, session, file-watch/search, resize, and progress-cancellation events do have host emitters.
+
+Activation has two independent limits. The host waits at most **30 seconds** for `activate()`'s result before failing activation (`PluginHost.ActivateTimeout`). Separately, Jaunt budgets the lifecycle dispatch turn itself at **10 seconds / 300,000,000 instructions**; normal and render turns have smaller budgets. Do not treat the 30-second host response deadline as the engine turn budget.
 
 ### Project groups and appearance (2.1.0+)
 

@@ -134,6 +134,12 @@ public sealed class CapturingModule : IPluginApiModule
         {
             router.Notify(method, call => Notifications.Enqueue((call.Plugin.Id, call.Method, call.Args?.DeepClone())));
         }
+        router.Request("notifications.show", (call, _) =>
+        {
+            call.Plugin.Grants.Require("notifications");
+            Notifications.Enqueue((call.Plugin.Id, call.Method, call.Args?.DeepClone()));
+            return Task.FromResult(PluginReply.Empty);
+        });
         router.Request("test.echo", (call, _) => Task.FromResult(new PluginReply(call.Json, call.Text)));
         router.Request("test.secret", (call, _) =>
         {
