@@ -1731,4 +1731,151 @@ public class AcpRuntimeAndPermissionTests
         Assert.Equal(-32000, ex.Code);
         Assert.Equal(1, observedAttempts);
     }
+
+    [Fact]
+    public async Task Devin_shaped_v2_config_options_use_typed_select_values_and_preserve_depth_ordering()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        using var clientToAgentServer = new AnonymousPipeServerStream(PipeDirection.In);
+        using var clientToAgentClient = new AnonymousPipeClientStream(PipeDirection.Out, clientToAgentServer.ClientSafePipeHandle);
+        using var agentToClientServer = new AnonymousPipeServerStream(PipeDirection.Out);
+        using var agentToClientClient = new AnonymousPipeClientStream(PipeDirection.In, agentToClientServer.ClientSafePipeHandle);
+
+        await using var runtime = new AcpSessionRuntime(
+            agentToClientClient,
+            clientToAgentClient,
+            new AcpSessionRuntimeOptions { Dialect = new AcpDialectRegistry().Resolve("devin") });
+
+        var currentModel = "adaptive";
+        var currentThought = "low";
+        var rejected = new List<string>();
+        var sentShapes = new List<string>();
+
+        JsonArray ConfigOptions()
+        {
+            JsonObject Select(string id, string category, string current, params string[] values) => new()
+            {
+                ["configId"] = id,
+                ["name"] = id,
+                ["category"] = category,
+                ["type"] = "select",
+                ["currentValue"] = current,
+                ["options"] = new JsonArray(values.Select(v => (JsonNode)new JsonObject { ["value"] = v, ["name"] = v }).ToArray()),
+            };
+            return new JsonArray
+            {
+                Select("model", "model", currentModel, "adaptive", "swe-2-1-medium"),
+                Select("thought_level", "thought_level", currentThought, "low", "medium", "high", "xhigh", "max"),
+            };
+        }
+
+        var serverTask = Task.Run(async () =>
+        {
+            using var reader = new StreamReader(clientToAgentServer, Encoding.UTF8);
+            await using var writer = new StreamWriter(agentToClientServer, new UTF8Encoding(false)) { AutoFlush = true };
+            while (await reader.ReadLineAsync(ct) is { } line)
+            {
+                using var doc = JsonDocument.Parse(line);
+                var root = doc.RootElement;
+                if (!root.TryGetProperty("method", out var methodEl)) continue;
+                var method = methodEl.GetString();
+                var id = root.GetProperty("id").GetInt32();
+                JsonObject response;
+                if (method == "initialize")
+                {
+                    response = new JsonObject
+                    {
+                        ["jsonrpc"] = "2.0",
+                        ["id"] = id,
+                        ["result"] = new JsonObject
+                        {
+                            ["protocolVersion"] = 2,
+                            ["agentInfo"] = new JsonObject { ["name"] = "devin-fixture", ["version"] = "strict-v2" },
+                            ["agentCapabilities"] = new JsonObject(),
+                        },
+                    };
+                }
+                else if (method == "session/new")
+                {
+                    response = new JsonObject
+                    {
+                        ["jsonrpc"] = "2.0",
+                        ["id"] = id,
+                        ["result"] = new JsonObject
+                        {
+                            ["sessionId"] = "devin-fixture-session",
+                            ["configOptions"] = ConfigOptions(),
+                        },
+                    };
+                }
+                else if (method == "session/set_config_option")
+                {
+                    var p = root.GetProperty("params");
+                    var configId = p.GetProperty("configId").GetString()!;
+                    var value = p.GetProperty("value").GetString()!;
+                    var type = p.TryGetProperty("type", out var typeEl) ? typeEl.GetString() : null;
+                    sentShapes.Add($"{configId}:{type ?? "<missing>"}={value}");
+                    if (type != "id")
+                    {
+                        response = new JsonObject
+                        {
+                            ["jsonrpc"] = "2.0",
+                            ["id"] = id,
+                            ["error"] = new JsonObject
+                            {
+                                ["code"] = -32602,
+                                ["message"] = "Invalid params",
+                                ["data"] = $"Invalid value type for config option '{configId}'",
+                            },
+                        };
+                    }
+                    else
+                    {
+                        if (configId == "model")
+                        {
+                            currentModel = value;
+                            if (value == "swe-2-1-medium") currentThought = "medium";
+                        }
+                        else if (configId == "thought_level")
+                        {
+                            currentThought = value;
+                        }
+                        response = new JsonObject
+                        {
+                            ["jsonrpc"] = "2.0",
+                            ["id"] = id,
+                            ["result"] = new JsonObject { ["configOptions"] = ConfigOptions() },
+                        };
+                    }
+                }
+                else
+                {
+                    response = new JsonObject
+                    {
+                        ["jsonrpc"] = "2.0",
+                        ["id"] = id,
+                        ["error"] = new JsonObject { ["code"] = -32601, ["message"] = $"Method not found: {method}" },
+                    };
+                }
+                await writer.WriteLineAsync(response.ToJsonString());
+            }
+        }, ct);
+
+        await runtime.StartSessionAsync("/tmp/octopus-devin-v2-fixture", cancellationToken: ct);
+        Assert.Contains(runtime.ConfigOptions, o => o.Id == "thought_level" && o.CurrentValue == "low" && o.Options.Any(v => v.Value == "xhigh"));
+
+        try { await runtime.SetConfigOptionAsync("model", "swe-2-1-medium", ct); }
+        catch (AcpRpcException ex) { rejected.Add($"model:{ex.Code}"); }
+        try { await runtime.SetConfigOptionAsync("thought_level", "xhigh", ct); }
+        catch (AcpRpcException ex) { rejected.Add($"thought_level:{ex.Code}"); }
+
+        clientToAgentClient.Dispose();
+        await serverTask;
+
+        Assert.Empty(rejected);
+        Assert.Equal(["model:id=swe-2-1-medium", "thought_level:id=xhigh"], sentShapes);
+        Assert.Equal("swe-2-1-medium", runtime.ConfigOptions.First(o => o.Id == "model").CurrentValue);
+        Assert.Equal("xhigh", runtime.ConfigOptions.First(o => o.Id == "thought_level").CurrentValue);
+    }
+
 }

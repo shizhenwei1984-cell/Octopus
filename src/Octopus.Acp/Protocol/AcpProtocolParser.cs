@@ -167,7 +167,7 @@ public static class AcpProtocolParser
         foreach (var item in arr.EnumerateArray())
         {
             if (item.ValueKind != JsonValueKind.Object) continue;
-            var id = TryStr(item, "id");
+            var id = TryStr(item, "id") ?? TryStr(item, "configId");
             if (string.IsNullOrEmpty(id)) continue;
             var type = TryStr(item, "type") ?? "select";
             var opt = new AcpSessionConfigOption

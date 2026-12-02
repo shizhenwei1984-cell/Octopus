@@ -701,9 +701,14 @@ public sealed class AcpSessionRuntime : IAsyncDisposable
         var mapped = configId.Contains("effort", StringComparison.OrdinalIgnoreCase) || configId.Contains("thought", StringComparison.OrdinalIgnoreCase)
             ? (_options.Dialect.ChatEffortIdAliases?.GetValueOrDefault(value) ?? value)
             : value;
+        var parameters = new JsonObject { ["sessionId"] = sessionId, ["configId"] = configId, ["value"] = mapped };
+        if ((_initialized?.ProtocolVersion ?? AcpProtocolConstants.MinSupportedVersion) >= 2)
+        {
+            parameters["type"] = "id";
+        }
         var raw = await _peer.RequestAsync(
             "session/set_config_option",
-            new JsonObject { ["sessionId"] = sessionId, ["configId"] = configId, ["value"] = mapped },
+            parameters,
             TimeSpan.FromSeconds(20),
             cancellationToken).ConfigureAwait(false);
         if (AcpProtocolParser.TryArr(raw, "configOptions") is { } arr)
