@@ -136,13 +136,11 @@
 
                     <!-- Installed, without sessions here (or unreadable) -->
                     <Button Classes="ses-row" Margin="0,6,0,0" IsVisible="{Binding HasQuietAgents}" Command="{Binding ToggleQuietCommand}">
-                        <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="6" Margin="8,4">
-                            <Panel VerticalAlignment="Center">
-                                <lucide:LucideIcon Classes="ses-chevron" Kind="ChevronDown" Size="12" IsVisible="{Binding IsQuietExpanded}" />
-                                <lucide:LucideIcon Classes="ses-chevron" Kind="ChevronRight" Size="12" IsVisible="{Binding !IsQuietExpanded}" />
-                            </Panel>
-                            <TextBlock Grid.Column="1" Classes="ex-caption" Text="{l:AppLangResource SessionsQuietGroup}" TextTrimming="CharacterEllipsis" />
-                            <TextBlock Grid.Column="2" Classes="ex-hint" Text="{Binding QuietAgents.Count}" />
+                        <Grid ColumnDefinitions="*,Auto,Auto" ColumnSpacing="6" Margin="8,4">
+                            <TextBlock Grid.Column="0" Classes="ex-caption" Text="{l:AppLangResource SessionsQuietGroup}" TextTrimming="CharacterEllipsis" />
+                            <TextBlock Grid.Column="1" Classes="ex-hint" Text="{Binding QuietAgents.Count}" />
+                            <lucide:LucideIcon Grid.Column="2" Classes="ses-chevron disclosure-chevron" Classes.expanded="{Binding IsQuietExpanded}"
+                                               Kind="ChevronDown" Size="12" VerticalAlignment="Center" />
                         </Grid>
                     </Button>
                     <ItemsControl ItemsSource="{Binding QuietAgents}" IsVisible="{Binding IsQuietExpanded}">
@@ -163,16 +161,14 @@
 
                     <!-- Not installed -->
                     <Button Classes="ses-row" IsVisible="{Binding HasNotInstalled}" Command="{Binding ToggleNotInstalledCommand}">
-                        <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="6" Margin="8,4">
-                            <Panel VerticalAlignment="Center">
-                                <lucide:LucideIcon Classes="ses-chevron" Kind="ChevronDown" Size="12" IsVisible="{Binding IsNotInstalledExpanded}" />
-                                <lucide:LucideIcon Classes="ses-chevron" Kind="ChevronRight" Size="12" IsVisible="{Binding !IsNotInstalledExpanded}" />
-                            </Panel>
-                            <TextBlock Grid.Column="1" Classes="ex-caption" Text="{l:AppLangResource SessionsNotInstalledGroup}" />
-                            <TextBlock Grid.Column="2" Classes="ex-hint" Text="{Binding NotInstalledCount}" />
+                        <Grid ColumnDefinitions="*,Auto,Auto" ColumnSpacing="6" Margin="8,4">
+                            <TextBlock Grid.Column="0" Classes="ex-caption" Text="{l:AppLangResource SessionsNotInstalledGroup}" />
+                            <TextBlock Grid.Column="1" Classes="ex-hint" Text="{Binding NotInstalledCount}" />
+                            <lucide:LucideIcon Grid.Column="2" Classes="ses-chevron disclosure-chevron" Classes.expanded="{Binding IsNotInstalledExpanded}"
+                                               Kind="ChevronDown" Size="12" VerticalAlignment="Center" />
                         </Grid>
                     </Button>
-                    <TextBlock Classes="ex-hint" Margin="28,2,10,6" TextWrapping="Wrap" IsVisible="{Binding IsNotInstalledExpanded}"
+                    <TextBlock Classes="ex-hint" Margin="10,2,10,6" TextWrapping="Wrap" IsVisible="{Binding IsNotInstalledExpanded}"
                                Text="{l:AppLangResource SessionsNotInstalledHint}" />
                 </StackPanel>
             </arc:ScrollArea>
@@ -237,17 +233,15 @@
                                     <!-- The account: its name, its folder, how many sessions -->
                                     <Button Classes="ses-row" Margin="0,6,0,1" Command="{Binding ToggleCommand}"
                                             arc:Tooltip.Tip="{Binding Account.Directory}">
-                                        <Grid ColumnDefinitions="Auto,Auto,*,Auto" ColumnSpacing="6" Margin="8,4">
-                                            <Panel VerticalAlignment="Center">
-                                                <lucide:LucideIcon Classes="ses-chevron" Kind="ChevronDown" Size="12" IsVisible="{Binding IsExpanded}" />
-                                                <lucide:LucideIcon Classes="ses-chevron" Kind="ChevronRight" Size="12" IsVisible="{Binding !IsExpanded}" />
-                                            </Panel>
-                                            <Border Grid.Column="1" Classes="ses-chip">
+                                        <Grid ColumnDefinitions="Auto,*,Auto,Auto" ColumnSpacing="6" Margin="8,4">
+                                            <Border Grid.Column="0" Classes="ses-chip">
                                                 <TextBlock Text="{Binding Label}" MaxWidth="160" TextTrimming="CharacterEllipsis" />
                                             </Border>
-                                            <TextBlock Grid.Column="2" Classes="ex-hint mono" VerticalAlignment="Center"
+                                            <TextBlock Grid.Column="1" Classes="ex-hint mono" VerticalAlignment="Center"
                                                        Text="{Binding Directory}" TextTrimming="CharacterEllipsis" />
-                                            <TextBlock Grid.Column="3" Classes="ex-hint" VerticalAlignment="Center" Text="{Binding Count}" />
+                                            <TextBlock Grid.Column="2" Classes="ex-hint" VerticalAlignment="Center" Text="{Binding Count}" />
+                                            <lucide:LucideIcon Grid.Column="3" Classes="ses-chevron disclosure-chevron" Classes.expanded="{Binding IsExpanded}"
+                                                               Kind="ChevronDown" Size="12" VerticalAlignment="Center" />
                                         </Grid>
                                     </Button>
                                     <ItemsControl ItemsSource="{Binding Rows}" IsVisible="{Binding IsExpanded}">

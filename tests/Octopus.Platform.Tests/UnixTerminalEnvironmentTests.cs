@@ -90,4 +90,58 @@ public class UnixTerminalEnvironmentTests
         Assert.Equal("x=y", parsed["B"]);
         Assert.Null(UnixLoginEnvironment.Parse("A=1\0", "MK"));
     }
+
+    [Fact]
+    public async Task UnixLoginEnvironment_refresh_reloads_login_shell_and_updates_cached_snapshot()
+    {
+        var currentPath = "/usr/bin";
+        var calls = 0;
+        var runner = new StubProcessRunner((_, args) =>
+        {
+            calls++;
+            var cmd = args.Last();
+            var start = cmd.IndexOf("__OCTOPUS_ENV_", StringComparison.Ordinal);
+            var end = cmd.IndexOf('\'', start);
+            var marker = cmd[start..end];
+            return new ProcessResult(0, $"{marker}PATH={currentPath}\0HOME=/home/octo\0", "", false);
+        });
+        var env = new UnixLoginEnvironment(new StubShellResolver(), runner);
+
+        var first = await env.GetAsync();
+        Assert.Equal("/usr/bin", first["PATH"]);
+        Assert.Equal(1, calls);
+
+        // Cached GetAsync does not spawn the login shell again.
+        currentPath = "/home/octo/.local/bin:/usr/bin";
+        var cached = await env.GetAsync();
+        Assert.Equal("/usr/bin", cached["PATH"]);
+        Assert.Equal(1, calls);
+
+        // RefreshAsync re-queries the login shell and replaces the cached snapshot for future GetAsync calls.
+        var refreshed = await env.RefreshAsync();
+        Assert.Equal("/home/octo/.local/bin:/usr/bin", refreshed["PATH"]);
+        Assert.Equal(2, calls);
+
+        var afterRefresh = await env.GetAsync();
+        Assert.Equal("/home/octo/.local/bin:/usr/bin", afterRefresh["PATH"]);
+        Assert.Equal(2, calls);
+    }
+
+    private sealed class StubShellResolver : IShellResolver
+    {
+        private static readonly ShellInfo Bash = new("/bin/bash", "bash", ShellKind.Posix);
+        public ShellInfo GetDefaultShell() => Bash;
+        public IReadOnlyList<ShellInfo> GetAvailableShells() => [Bash];
+        public ShellInfo? Describe(string pathOrName) => Bash;
+        public IReadOnlyList<string> GetInteractiveArguments(ShellInfo shell) => ["-l"];
+        public IReadOnlyList<string> GetCommandArguments(ShellInfo shell, string commandLine) => ["-l", "-i", "-c", commandLine];
+    }
+
+    private sealed class StubProcessRunner(Func<string, IReadOnlyList<string>, ProcessResult> handler) : IProcessRunner
+    {
+        public Task<ProcessResult> RunAsync(string fileName, IEnumerable<string> arguments,
+            IReadOnlyDictionary<string, string>? environment = null, string? workingDirectory = null,
+            TimeSpan? timeout = null, CancellationToken cancellationToken = default) =>
+            Task.FromResult(handler(fileName, arguments.ToList()));
+    }
 }

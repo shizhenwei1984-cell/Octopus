@@ -15,10 +15,25 @@ public sealed partial class AgentGuiTabViewModel
 
     private ToolOutputSpillStore EnsureToolSpillStore() => _toolSpillStore ??= new ToolOutputSpillStore();
 
-    private void DisposeToolSpillStore()
+    private Task DisposeToolSpillStoreAsync()
     {
-        _toolSpillStore?.Dispose();
-        _toolSpillStore = null;
+        var store = Interlocked.Exchange(ref _toolSpillStore, null);
+        return store is null ? Task.CompletedTask : Task.Run(store.Dispose);
+    }
+
+    private void DisposeToolSpillStore(bool background = true)
+    {
+        var store = Interlocked.Exchange(ref _toolSpillStore, null);
+        if (store is null) return;
+        if (background)
+        {
+            // Dispose waits up to 2s on the background writer and deletes the temp spill directory: avoid blocking UI resets.
+            _ = Task.Run(store.Dispose);
+        }
+        else
+        {
+            store.Dispose();
+        }
     }
 
     private AssistantTurnItem CreateAssistantTurnItem(bool isReplay = false) =>
@@ -69,25 +84,22 @@ public sealed partial class AgentGuiTabViewModel
     /// <summary>Saves the complete raw output or diff of a truncated tool call to a user-selected file.</summary>
     public async Task<string?> ExportToolRawAsync(ToolCallItemViewModel tool, string? targetPath = null)
     {
-        string? content;
-        string ext;
-        if (tool.IsDiffTruncated && !tool.IsOutputTruncated)
+        var (ext, readDiff, readOutput) = tool.IsDiffTruncated && !tool.IsOutputTruncated
+            ? ("diff", true, false)
+            : tool.IsOutputTruncated && !tool.IsDiffTruncated
+                ? ("log", false, true)
+                : ("txt", true, true);
+
+        var content = await Task.Run(() =>
         {
-            content = tool.ReadFullDiff();
-            ext = "diff";
-        }
-        else if (tool.IsOutputTruncated && !tool.IsDiffTruncated)
-        {
-            content = tool.ReadFullOutput();
-            ext = "log";
-        }
-        else
-        {
-            var diff = tool.ReadFullDiff();
-            var output = tool.ReadFullOutput();
-            content = string.Join("\n\n", new[] { diff, output }.Where(s => !string.IsNullOrWhiteSpace(s)));
-            ext = "txt";
-        }
+            var diff = readDiff ? tool.ReadFullDiff() : null;
+            var output = readOutput ? tool.ReadFullOutput() : null;
+            if (readDiff && readOutput)
+            {
+                return string.Join("\n\n", new[] { diff, output }.Where(s => !string.IsNullOrWhiteSpace(s)));
+            }
+            return readDiff ? diff : output;
+        });
 
         if (string.IsNullOrEmpty(content)) return null;
 
@@ -108,14 +120,26 @@ public sealed partial class AgentGuiTabViewModel
     }
 
     /// <summary>Builds a structured export document from the current live timeline and session metadata.</summary>
-    public SessionExportDocument BuildExportDocument()
+    public SessionExportDocument BuildExportDocument() => BuildExportDocument(includeFullToolOutput: true, includeDiffs: true);
+
+    private SessionExportDocument BuildExportDocument(bool includeFullToolOutput, bool includeDiffs)
+    {
+        var metadata = CaptureExportMetadata();
+        return SessionTranscriptExporter.FromTimeline(
+            metadata,
+            Timeline,
+            includeFullToolOutput: includeFullToolOutput,
+            includeDiffs: includeDiffs);
+    }
+
+    private SessionExportMetadata CaptureExportMetadata()
     {
         var sessionId = _session?.SessionId ?? _item.AcpSessionId;
         var model = Composer.SelectedModelId ?? _confirmedModelId ?? _desiredModelId;
         var branch = ResolveGitBranch();
         var title = !string.IsNullOrWhiteSpace(_item.Title) ? _item.Title : $"{AgentName} ({WorkingDirectoryName})";
 
-        var metadata = new SessionExportMetadata(
+        return new SessionExportMetadata(
             Title: title,
             SessionId: sessionId,
             Project: _project.Name,
@@ -128,13 +152,15 @@ public sealed partial class AgentGuiTabViewModel
             ContextSizeTokens: ContextSize > 0 ? ContextSize : null,
             CostAmount: ContextCostAmount,
             CostCurrency: ContextCostCurrency);
-
-        return SessionTranscriptExporter.FromTimeline(metadata, Timeline);
     }
 
     /// <summary>Renders the current timeline in the requested export format.</summary>
-    public string ExportTranscript(SessionExportOptions? options = null) =>
-        SessionTranscriptExporter.Export(BuildExportDocument(), options);
+    public string ExportTranscript(SessionExportOptions? options = null)
+    {
+        var includeFull = options is null || options.ToolOutputMode == SessionExportToolOutputMode.Full;
+        var includeDiffs = options is null || options.IncludeDiffs;
+        return SessionTranscriptExporter.Export(BuildExportDocument(includeFull, includeDiffs), options);
+    }
 
     [RelayCommand]
     private Task ExportMarkdownAsync() => ExportSessionAsync(SessionExportFormat.Markdown);
@@ -159,7 +185,6 @@ public sealed partial class AgentGuiTabViewModel
             ToolOutputMode: ExportIncludeFullToolOutput ? SessionExportToolOutputMode.Full : SessionExportToolOutputMode.Summary,
             IncludeDiffs: ExportIncludeDiffs);
 
-        var content = ExportTranscript(options);
         var (ext, filterName) = options.Format switch
         {
             SessionExportFormat.Json => ("json", "JSON"),
@@ -178,6 +203,21 @@ public sealed partial class AgentGuiTabViewModel
                 [(filterName, [$"*.{ext}"])]);
             if (string.IsNullOrWhiteSpace(targetPath)) return null;
         }
+
+        // Snapshot UI-bound state then read spilled tool outputs and render off the UI thread.
+        var metadata = CaptureExportMetadata();
+        var timelineSnapshot = Timeline.ToArray();
+        var includeFull = options.ToolOutputMode == SessionExportToolOutputMode.Full;
+        var includeDiffs = options.IncludeDiffs;
+        var content = await Task.Run(() =>
+        {
+            var document = SessionTranscriptExporter.FromTimeline(
+                metadata,
+                timelineSnapshot,
+                includeFullToolOutput: includeFull,
+                includeDiffs: includeDiffs);
+            return SessionTranscriptExporter.Export(document, options);
+        });
 
         await WriteExportFileAsync(targetPath, content);
         return targetPath;

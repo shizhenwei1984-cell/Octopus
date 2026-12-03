@@ -82,6 +82,24 @@ internal static class BotGroupUiHelpers
         return result;
     }
 
+    /// <summary>
+    /// Appends everything a member row shows (who, how it looks, what it is doing) to <paramref name="key"/>, so a list
+    /// can tell whether it would come out the same and skip rebuilding it.
+    /// </summary>
+    public static void AppendMemberKey(System.Text.StringBuilder key, BotDefinition bot, string agentName, string? chatId, BotGroupMemberLiveActivity? activity) =>
+        key.Append(bot.Id).Append('\u001f')
+            .Append(chatId).Append('\u001f')
+            .Append(bot.Name).Append('\u001f')
+            .Append(agentName).Append('\u001f')
+            .Append(bot.Color).Append('\u001f')
+            .Append(bot.Icon).Append('\u001f')
+            .Append(bot.Image).Append('\u001f')
+            .Append(bot.AgentId).Append('\u001f')
+            .Append(bot.IsPaused).Append('\u001f')
+            .Append(activity?.IsRunning).Append('\u001f')
+            .Append(activity?.HasPendingApproval).Append('\u001f')
+            .Append(activity?.CurrentToolTitle).Append('\u001e');
+
     public static BotGroupAvatarTile BuildBotAvatar(
         string botId,
         string botName,

@@ -1,7 +1,7 @@
 namespace Octopus.App.Common.Mentions;
 
 /// <summary>
-/// Turns text selected in a conversation into a Markdown quote block (<c>&gt; line</c>) and puts it into a draft.
+/// Turns text selected in a conversation into a Markdown quote block (<c>&gt; line</c>) that goes out ahead of the prompt.
 /// </summary>
 public static class QuoteText
 {
@@ -31,20 +31,29 @@ public static class QuoteText
     }
 
     /// <summary>
-    /// Inserts <paramref name="quote"/> into <paramref name="draft"/> at <paramref name="caret"/> on lines of its own,
-    /// followed by an empty line. The returned caret is on that empty line, under the quote, ready for the follow-up.
+    /// The prompt that goes out for a draft with staged quotes: each quote as a Markdown quote block, an empty line
+    /// between them, then <paramref name="text"/> underneath. Without quotes, <paramref name="text"/> unchanged.
     /// </summary>
-    public static MentionRepair Insert(string? draft, int caret, string quote)
+    public static string Compose(IEnumerable<string> quotes, string text)
     {
-        draft ??= "";
-        if (quote.Length == 0) return new MentionRepair(draft, Math.Clamp(caret, 0, draft.Length));
+        var blocks = quotes.Select(static q => Format(q)).Where(static b => b.Length > 0).ToList();
+        if (blocks.Count == 0) return text;
+        var head = string.Join("\n\n", blocks);
+        return text.Length == 0 ? head : head + "\n\n" + text;
+    }
 
-        caret = Math.Clamp(caret, 0, draft.Length);
-        var before = draft[..caret];
-        var after = draft[caret..];
-        var lead = before.Length == 0 || before.EndsWith('\n') ? "" : "\n";
-        // A quote only ends at an empty line; without one the follow-up would read as part of the quote.
-        var inserted = lead + quote + "\n\n";
-        return new MentionRepair(before + inserted + after, before.Length + inserted.Length);
+    /// <summary>One-line preview of a quote for a chip: whitespace collapsed, cut to <paramref name="maxChars"/>.</summary>
+    public static string Preview(string quote, int maxChars = 200)
+    {
+        var sb = new System.Text.StringBuilder(Math.Min(quote.Length, maxChars + 1));
+        var space = false;
+        foreach (var c in quote)
+        {
+            if (char.IsWhiteSpace(c)) { space = sb.Length > 0; continue; }
+            if (space) { sb.Append(' '); space = false; }
+            sb.Append(c);
+            if (sb.Length >= maxChars) return sb.ToString() + Ellipsis;
+        }
+        return sb.ToString();
     }
 }

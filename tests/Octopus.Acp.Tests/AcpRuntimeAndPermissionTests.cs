@@ -569,6 +569,379 @@ public class AcpRuntimeAndPermissionTests
         Assert.False(newHadSessionId);
         Assert.Equal("new", started.Kind);
         Assert.Equal("fresh-sess-2", started.SessionId);
+        Assert.Equal("session not found", started.ResumeFallbackReason);
+    }
+
+    [Fact]
+    public async Task Session_load_retries_transient_active_writer_lock_and_replays_history()
+    {
+        using var clientToAgentServer = new AnonymousPipeServerStream(PipeDirection.In);
+        using var clientToAgentClient = new AnonymousPipeClientStream(PipeDirection.Out, clientToAgentServer.ClientSafePipeHandle);
+        using var agentToClientServer = new AnonymousPipeServerStream(PipeDirection.Out);
+        using var agentToClientClient = new AnonymousPipeClientStream(PipeDirection.In, agentToClientServer.ClientSafePipeHandle);
+
+        var events = new System.Collections.Concurrent.ConcurrentQueue<AcpRuntimeEvent>();
+        await using var runtime = new AcpSessionRuntime(
+            agentToClientClient,
+            clientToAgentClient,
+            new AcpSessionRuntimeOptions
+            {
+                SessionBusyRetryDelays = [TimeSpan.FromMilliseconds(10), TimeSpan.FromMilliseconds(10)],
+            });
+        runtime.EventReceived += events.Enqueue;
+
+        var methods = new List<string>();
+        var serverTask = Task.Run(async () =>
+        {
+            using var reader = new StreamReader(clientToAgentServer, Encoding.UTF8);
+            await using var writer = new StreamWriter(agentToClientServer, new UTF8Encoding(false)) { AutoFlush = true };
+            async Task SendAsync(JsonNode node) => await writer.WriteLineAsync(node.ToJsonString());
+
+            using var initDoc = JsonDocument.Parse((await reader.ReadLineAsync())!);
+            await SendAsync(new JsonObject
+            {
+                ["jsonrpc"] = "2.0",
+                ["id"] = initDoc.RootElement.GetProperty("id").GetInt32(),
+                ["result"] = new JsonObject
+                {
+                    ["protocolVersion"] = 1,
+                    ["agentCapabilities"] = new JsonObject { ["loadSession"] = true },
+                },
+            });
+
+            // 1. First session/load fails transiently with thread_active_writer.
+            using var load1 = JsonDocument.Parse((await reader.ReadLineAsync())!);
+            methods.Add(load1.RootElement.GetProperty("method").GetString()!);
+            await SendAsync(new JsonObject
+            {
+                ["jsonrpc"] = "2.0",
+                ["id"] = load1.RootElement.GetProperty("id").GetInt32(),
+                ["error"] = new JsonObject
+                {
+                    ["code"] = -32600,
+                    ["message"] = "Invalid request: This Codex session is in use by another Codex client.",
+                    ["data"] = new JsonObject { ["reason"] = "thread_active_writer", ["threadId"] = "codex-1" },
+                },
+            });
+
+            // 2. Retry succeeds and replays history.
+            using var load2 = JsonDocument.Parse((await reader.ReadLineAsync())!);
+            methods.Add(load2.RootElement.GetProperty("method").GetString()!);
+            await SendAsync(new JsonObject
+            {
+                ["jsonrpc"] = "2.0",
+                ["method"] = "session/update",
+                ["params"] = new JsonObject
+                {
+                    ["sessionId"] = "codex-1",
+                    ["update"] = new JsonObject
+                    {
+                        ["sessionUpdate"] = "user_message_chunk",
+                        ["content"] = new JsonObject { ["type"] = "text", ["text"] = "Recovered prompt" },
+                    },
+                },
+            });
+            await SendAsync(new JsonObject
+            {
+                ["jsonrpc"] = "2.0",
+                ["id"] = load2.RootElement.GetProperty("id").GetInt32(),
+                ["result"] = new JsonObject(),
+            });
+        });
+
+        var started = await runtime.StartSessionAsync("/tmp", resumeSessionId: "codex-1");
+        await serverTask.WaitAsync(TimeSpan.FromSeconds(10));
+
+        Assert.Equal(["session/load", "session/load"], methods);
+        Assert.Equal("load", started.Kind);
+        Assert.Equal("codex-1", started.SessionId);
+        var user = Assert.Single(events.OfType<AcpUserMessageEvent>());
+        Assert.Equal("Recovered prompt", user.Text);
+        Assert.True(user.IsReplay);
+    }
+
+    [Fact]
+    public async Task Session_load_persistent_active_writer_lock_throws_without_falling_back_to_session_new()
+    {
+        using var clientToAgentServer = new AnonymousPipeServerStream(PipeDirection.In);
+        using var clientToAgentClient = new AnonymousPipeClientStream(PipeDirection.Out, clientToAgentServer.ClientSafePipeHandle);
+        using var agentToClientServer = new AnonymousPipeServerStream(PipeDirection.Out);
+        using var agentToClientClient = new AnonymousPipeClientStream(PipeDirection.In, agentToClientServer.ClientSafePipeHandle);
+
+        await using var runtime = new AcpSessionRuntime(
+            agentToClientClient,
+            clientToAgentClient,
+            new AcpSessionRuntimeOptions
+            {
+                SessionBusyRetryDelays = [TimeSpan.FromMilliseconds(5)],
+            });
+
+        var methods = new List<string>();
+        var serverTask = Task.Run(async () =>
+        {
+            using var reader = new StreamReader(clientToAgentServer, Encoding.UTF8);
+            await using var writer = new StreamWriter(agentToClientServer, new UTF8Encoding(false)) { AutoFlush = true };
+            async Task SendAsync(JsonNode node) => await writer.WriteLineAsync(node.ToJsonString());
+
+            using var initDoc = JsonDocument.Parse((await reader.ReadLineAsync())!);
+            await SendAsync(new JsonObject
+            {
+                ["jsonrpc"] = "2.0",
+                ["id"] = initDoc.RootElement.GetProperty("id").GetInt32(),
+                ["result"] = new JsonObject
+                {
+                    ["protocolVersion"] = 1,
+                    ["agentCapabilities"] = new JsonObject { ["loadSession"] = true },
+                },
+            });
+
+            for (var i = 0; i < 2; i++)
+            {
+                using var loadDoc = JsonDocument.Parse((await reader.ReadLineAsync())!);
+                methods.Add(loadDoc.RootElement.GetProperty("method").GetString()!);
+                await SendAsync(new JsonObject
+                {
+                    ["jsonrpc"] = "2.0",
+                    ["id"] = loadDoc.RootElement.GetProperty("id").GetInt32(),
+                    ["error"] = new JsonObject
+                    {
+                        ["code"] = -32600,
+                        ["message"] = "This Codex session is in use by another Codex client.",
+                        ["data"] = new JsonObject { ["reason"] = "thread_active_writer" },
+                    },
+                });
+            }
+        });
+
+        var ex = await Assert.ThrowsAsync<AcpRpcException>(() => runtime.StartSessionAsync("/tmp", resumeSessionId: "codex-busy"));
+        await serverTask.WaitAsync(TimeSpan.FromSeconds(10));
+
+        Assert.Equal(["session/load", "session/load"], methods);
+        Assert.Contains("in use by another Codex client", ex.Message);
+    }
+
+    [Fact]
+    public async Task Session_load_unconfigured_provider_throws_detailed_error_without_falling_back()
+    {
+        using var clientToAgentServer = new AnonymousPipeServerStream(PipeDirection.In);
+        using var clientToAgentClient = new AnonymousPipeClientStream(PipeDirection.Out, clientToAgentServer.ClientSafePipeHandle);
+        using var agentToClientServer = new AnonymousPipeServerStream(PipeDirection.Out);
+        using var agentToClientClient = new AnonymousPipeClientStream(PipeDirection.In, agentToClientServer.ClientSafePipeHandle);
+
+        await using var runtime = new AcpSessionRuntime(agentToClientClient, clientToAgentClient);
+        var methods = new List<string>();
+        var serverTask = Task.Run(async () =>
+        {
+            using var reader = new StreamReader(clientToAgentServer, Encoding.UTF8);
+            await using var writer = new StreamWriter(agentToClientServer, new UTF8Encoding(false)) { AutoFlush = true };
+            async Task SendAsync(JsonNode node) => await writer.WriteLineAsync(node.ToJsonString());
+
+            using var initDoc = JsonDocument.Parse((await reader.ReadLineAsync())!);
+            await SendAsync(new JsonObject
+            {
+                ["jsonrpc"] = "2.0",
+                ["id"] = initDoc.RootElement.GetProperty("id").GetInt32(),
+                ["result"] = new JsonObject
+                {
+                    ["protocolVersion"] = 1,
+                    ["agentCapabilities"] = new JsonObject { ["loadSession"] = true },
+                },
+            });
+
+            using var loadDoc = JsonDocument.Parse((await reader.ReadLineAsync())!);
+            methods.Add(loadDoc.RootElement.GetProperty("method").GetString()!);
+            await SendAsync(new JsonObject
+            {
+                ["jsonrpc"] = "2.0",
+                ["id"] = loadDoc.RootElement.GetProperty("id").GetInt32(),
+                ["error"] = new JsonObject
+                {
+                    ["code"] = -32603,
+                    ["message"] = "Internal error",
+                    ["data"] = new JsonObject
+                    {
+                        ["details"] = "This chat uses model provider “astra”, which is no longer configured. Restore this provider’s configuration to continue.",
+                    },
+                },
+            });
+        });
+
+        var ex = await Assert.ThrowsAsync<AcpRpcException>(() => runtime.StartSessionAsync("/tmp", resumeSessionId: "codex-prov"));
+        await serverTask.WaitAsync(TimeSpan.FromSeconds(10));
+
+        Assert.Equal(["session/load"], methods);
+        Assert.Contains("no longer configured", ex.Message);
+    }
+
+    [Fact]
+    public async Task Session_load_devin_session_locked_retries_and_throws_without_falling_back()
+    {
+        using var clientToAgentServer = new AnonymousPipeServerStream(PipeDirection.In);
+        using var clientToAgentClient = new AnonymousPipeClientStream(PipeDirection.Out, clientToAgentServer.ClientSafePipeHandle);
+        using var agentToClientServer = new AnonymousPipeServerStream(PipeDirection.Out);
+        using var agentToClientClient = new AnonymousPipeClientStream(PipeDirection.In, agentToClientServer.ClientSafePipeHandle);
+
+        await using var runtime = new AcpSessionRuntime(
+            agentToClientClient,
+            clientToAgentClient,
+            new AcpSessionRuntimeOptions
+            {
+                SessionBusyRetryDelays = [TimeSpan.FromMilliseconds(5)],
+            });
+
+        var methods = new List<string>();
+        var serverTask = Task.Run(async () =>
+        {
+            using var reader = new StreamReader(clientToAgentServer, Encoding.UTF8);
+            await using var writer = new StreamWriter(agentToClientServer, new UTF8Encoding(false)) { AutoFlush = true };
+            async Task SendAsync(JsonNode node) => await writer.WriteLineAsync(node.ToJsonString());
+
+            using var initDoc = JsonDocument.Parse((await reader.ReadLineAsync())!);
+            await SendAsync(new JsonObject
+            {
+                ["jsonrpc"] = "2.0",
+                ["id"] = initDoc.RootElement.GetProperty("id").GetInt32(),
+                ["result"] = new JsonObject
+                {
+                    ["protocolVersion"] = 1,
+                    ["agentCapabilities"] = new JsonObject { ["loadSession"] = true },
+                },
+            });
+
+            for (var i = 0; i < 2; i++)
+            {
+                using var loadDoc = JsonDocument.Parse((await reader.ReadLineAsync())!);
+                methods.Add(loadDoc.RootElement.GetProperty("method").GetString()!);
+                await SendAsync(new JsonObject
+                {
+                    ["jsonrpc"] = "2.0",
+                    ["id"] = loadDoc.RootElement.GetProperty("id").GetInt32(),
+                    ["error"] = new JsonObject
+                    {
+                        ["code"] = -32015,
+                        ["message"] = "Session 'funny-ghoul' is already open in another process (PID 99546).",
+                        ["data"] = new JsonObject
+                        {
+                            ["cognition.ai/errorKind"] = "session_locked",
+                            ["cognition.ai/retryable"] = true,
+                            ["cognition.ai/lockHolderPid"] = 99546,
+                        },
+                    },
+                });
+            }
+        });
+
+        var ex = await Assert.ThrowsAsync<AcpRpcException>(() => runtime.StartSessionAsync("/tmp", resumeSessionId: "funny-ghoul"));
+        await serverTask.WaitAsync(TimeSpan.FromSeconds(10));
+
+        Assert.Equal(["session/load", "session/load"], methods);
+        Assert.Contains("already open in another process", ex.Message);
+    }
+
+    [Fact]
+    public async Task Session_load_emits_replay_reset_before_retry_so_pre_auth_replay_is_not_duplicated()
+    {
+        using var clientToAgentServer = new AnonymousPipeServerStream(PipeDirection.In);
+        using var clientToAgentClient = new AnonymousPipeClientStream(PipeDirection.Out, clientToAgentServer.ClientSafePipeHandle);
+        using var agentToClientServer = new AnonymousPipeServerStream(PipeDirection.Out);
+        using var agentToClientClient = new AnonymousPipeClientStream(PipeDirection.In, agentToClientServer.ClientSafePipeHandle);
+
+        var events = new List<AcpRuntimeEvent>();
+        await using var runtime = new AcpSessionRuntime(
+            agentToClientClient,
+            clientToAgentClient,
+            new AcpSessionRuntimeOptions
+            {
+                Dialect = new AcpDialectRegistry().Resolve("codex-acp"),
+                Environment = new Dictionary<string, string> { ["OPENAI_API_KEY"] = "sk-test" },
+            });
+        runtime.EventReceived += evt => { lock (events) events.Add(evt); };
+
+        var serverTask = Task.Run(async () =>
+        {
+            using var reader = new StreamReader(clientToAgentServer, Encoding.UTF8);
+            await using var writer = new StreamWriter(agentToClientServer, new UTF8Encoding(false)) { AutoFlush = true };
+            async Task SendAsync(JsonNode node) => await writer.WriteLineAsync(node.ToJsonString());
+
+            using var initDoc = JsonDocument.Parse((await reader.ReadLineAsync())!);
+            await SendAsync(new JsonObject
+            {
+                ["jsonrpc"] = "2.0",
+                ["id"] = initDoc.RootElement.GetProperty("id").GetInt32(),
+                ["result"] = new JsonObject
+                {
+                    ["protocolVersion"] = 1,
+                    ["agentCapabilities"] = new JsonObject { ["loadSession"] = true },
+                    ["authMethods"] = new JsonArray { new JsonObject { ["id"] = "api-key", ["name"] = "API Key" } },
+                },
+            });
+
+            // 1. Like Grok: replays a message BEFORE failing with -32000 Authentication required.
+            using var load1 = JsonDocument.Parse((await reader.ReadLineAsync())!);
+            await SendAsync(new JsonObject
+            {
+                ["jsonrpc"] = "2.0",
+                ["method"] = "session/update",
+                ["params"] = new JsonObject
+                {
+                    ["sessionId"] = "grok-1",
+                    ["update"] = new JsonObject
+                    {
+                        ["sessionUpdate"] = "user_message_chunk",
+                        ["content"] = new JsonObject { ["type"] = "text", ["text"] = "Hello" },
+                    },
+                },
+            });
+            await SendAsync(new JsonObject
+            {
+                ["jsonrpc"] = "2.0",
+                ["id"] = load1.RootElement.GetProperty("id").GetInt32(),
+                ["error"] = new JsonObject { ["code"] = -32000, ["message"] = "Authentication required" },
+            });
+
+            // 2. authenticate
+            using var authDoc = JsonDocument.Parse((await reader.ReadLineAsync())!);
+            await SendAsync(new JsonObject
+            {
+                ["jsonrpc"] = "2.0",
+                ["id"] = authDoc.RootElement.GetProperty("id").GetInt32(),
+                ["result"] = new JsonObject(),
+            });
+
+            // 3. Second session/load replays cleanly and succeeds.
+            using var load2 = JsonDocument.Parse((await reader.ReadLineAsync())!);
+            await SendAsync(new JsonObject
+            {
+                ["jsonrpc"] = "2.0",
+                ["method"] = "session/update",
+                ["params"] = new JsonObject
+                {
+                    ["sessionId"] = "grok-1",
+                    ["update"] = new JsonObject
+                    {
+                        ["sessionUpdate"] = "user_message_chunk",
+                        ["content"] = new JsonObject { ["type"] = "text", ["text"] = "Hello" },
+                    },
+                },
+            });
+            await SendAsync(new JsonObject
+            {
+                ["jsonrpc"] = "2.0",
+                ["id"] = load2.RootElement.GetProperty("id").GetInt32(),
+                ["result"] = new JsonObject(),
+            });
+        });
+
+        var started = await runtime.StartSessionAsync("/tmp", resumeSessionId: "grok-1");
+        await serverTask.WaitAsync(TimeSpan.FromSeconds(10));
+
+        Assert.Equal("load", started.Kind);
+        var replayEvents = events.Where(e => e is AcpReplayResetEvent or AcpUserMessageEvent).ToList();
+        Assert.Equal(4, replayEvents.Count);
+        Assert.IsType<AcpReplayResetEvent>(replayEvents[0]);
+        Assert.IsType<AcpUserMessageEvent>(replayEvents[1]);
+        Assert.IsType<AcpReplayResetEvent>(replayEvents[2]);
+        Assert.IsType<AcpUserMessageEvent>(replayEvents[3]);
     }
 
     [Fact]
@@ -1575,6 +1948,70 @@ public class AcpRuntimeAndPermissionTests
         {
             try { File.WriteAllText(exitTrigger, "stop"); } catch { }
             try { File.WriteAllText(pipeRelease, "stop"); } catch { }
+            try { Directory.Delete(tmpDir, recursive: true); } catch (IOException) { }
+        }
+    }
+
+    [Theory]
+    [InlineData("/accounts/other", "/accounts/other")]
+    [InlineData(null, "unset")]
+    public async Task Fork_in_separate_process_starts_a_helper_with_the_overridden_environment(string? overrideValue, string expectedSeen)
+    {
+        if (OperatingSystem.IsWindows()) return;
+        var ct = TestContext.Current.CancellationToken;
+        var tmpDir = Directory.CreateTempSubdirectory("octopus-acp-fork-helper-").FullName;
+        var scriptPath = Path.Combine(tmpDir, "mock-adapter.sh");
+        var forkLog = Path.Combine(tmpDir, "fork-request");
+
+        // Answers initialize (advertising fork), session/new, and session/fork; the forked id carries the
+        // CLAUDE_CONFIG_DIR this process was started with, and the fork request is written to a file.
+        var script = """
+            #!/bin/sh
+            IFS= read -r _init || exit 1
+            printf '{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1,"agentInfo":{"name":"synthetic-acp","version":"1.0.0"},"agentCapabilities":{"sessionCapabilities":{"fork":{}}}}}\n'
+            IFS= read -r _new || exit 1
+            printf '{"jsonrpc":"2.0","id":2,"result":{"sessionId":"helper-new"}}\n'
+            IFS= read -r fork || exit 1
+            printf '%s\n' "$fork" > "__FORK_LOG__"
+            printf '{"jsonrpc":"2.0","id":3,"result":{"sessionId":"forked:%s"}}\n' "${CLAUDE_CONFIG_DIR-unset}"
+            while IFS= read -r _rest; do :; done
+            """
+            .Replace("__FORK_LOG__", forkLog, StringComparison.Ordinal);
+        await File.WriteAllTextAsync(scriptPath, script, new UTF8Encoding(false), ct);
+
+        var plan = new AcpLaunchPlan(
+            Executable: "/bin/sh",
+            Arguments: [scriptPath],
+            Environment: new Dictionary<string, string>(StringComparer.Ordinal)
+            {
+                ["PATH"] = "/usr/bin:/bin",
+                ["CLAUDE_CONFIG_DIR"] = "/accounts/adapter",
+            },
+            UnsetEnvironment: [],
+            WorkingDirectory: tmpDir,
+            DialectId: "generic",
+            PermissionStrategy: AcpPermissionStrategy.ClientApproval,
+            SourceLabel: "synthetic-acp-process");
+
+        // The session itself is never started: the helper is a process of its own.
+        await using var session = new AcpProcessSession(plan, GenericAcpDialect.Instance, new AcpSessionCallbacks());
+        try
+        {
+            var forked = await session.ForkSessionInSeparateProcessAsync(
+                "source-session",
+                tmpDir,
+                new Dictionary<string, string?> { ["CLAUDE_CONFIG_DIR"] = overrideValue },
+                ct).WaitAsync(TimeSpan.FromSeconds(10), ct);
+
+            Assert.Equal("forked:" + expectedSeen, forked.SessionId);
+            using var request = JsonDocument.Parse(await File.ReadAllTextAsync(forkLog, ct));
+            Assert.Equal("session/fork", request.RootElement.GetProperty("method").GetString());
+            Assert.Equal("source-session", request.RootElement.GetProperty("params").GetProperty("sessionId").GetString());
+            Assert.Equal(0, request.RootElement.GetProperty("params").GetProperty("mcpServers").GetArrayLength());
+            Assert.Null(session.SessionId);
+        }
+        finally
+        {
             try { Directory.Delete(tmpDir, recursive: true); } catch (IOException) { }
         }
     }

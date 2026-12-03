@@ -90,7 +90,7 @@ public sealed class RemoteClientRuntime : RemoteHostConnections
     {
         if (providers is not null)
         {
-            LlmProxy = new RemoteLlmProxyHandler(new LocalProviderTunnelResolver(providers, cowork));
+            LlmProxy = new RemoteLlmProxyHandler(new LocalProviderTunnelResolver(providers, cowork), grantStorePath: Path.Combine(identity.Folder, "llm-grants.tsv"));
         }
     }
 

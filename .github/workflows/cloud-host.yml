@@ -5,10 +5,9 @@ on:
     branches: [main]
     paths:
       - 'deploy/cloud-host/**'
-      - 'src/Octopus.Host/**'
-      - 'src/Octopus.SignalForwarder/**'
-      - 'src/Octopus.Core/**'
-      - 'src/Octopus.Relay.Client/**'
+      - 'src/**'
+      - '!src/Octopus.Mobile/**'
+      - '!src/Octopus.Mobile.*/**'
       - 'Directory.Packages.props'
       - 'Directory.Build.props'
       - 'global.json'
@@ -18,8 +17,12 @@ on:
   pull_request:
     paths:
       - 'deploy/cloud-host/**'
-      - 'src/Octopus.Host/**'
-      - 'src/Octopus.SignalForwarder/**'
+      - 'src/**'
+      - '!src/Octopus.Mobile/**'
+      - '!src/Octopus.Mobile.*/**'
+      - 'Directory.Packages.props'
+      - 'Directory.Build.props'
+      - 'global.json'
       - '.github/workflows/cloud-host.yml'
   workflow_dispatch:
     inputs:

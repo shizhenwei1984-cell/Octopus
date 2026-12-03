@@ -51,7 +51,7 @@ public sealed partial class FileMentionSuggestion : ObservableObject
         Status = status;
     }
 
-    /// <summary><c>session</c>, <c>agent</c>, or <c>file</c>.</summary>
+    /// <summary><c>session</c>, <c>agent</c>, <c>device-agent</c>, or <c>file</c>.</summary>
     public string Kind { get; }
     public string TargetId { get; }
     public string RelativePath { get; }
@@ -61,7 +61,9 @@ public sealed partial class FileMentionSuggestion : ObservableObject
     public string? Status { get; }
 
     public bool IsSession => Kind == "session";
-    public bool IsAgent => Kind == "agent";
+    /// <summary>An agent to start, of this computer or (<c>device-agent</c>) of another one.</summary>
+    public bool IsAgent => Octopus.Core.Agents.CollabMentionKinds.IsAgentLike(Kind);
+    public bool IsDeviceAgent => Kind == Octopus.Core.Agents.CollabMentionKinds.DeviceAgent;
     public bool IsFile => Kind == "file";
     public bool HasAgentIcon => !string.IsNullOrWhiteSpace(AgentId);
     public bool HasSubtitle => !string.IsNullOrWhiteSpace(Subtitle);
@@ -74,6 +76,7 @@ public sealed partial class FileMentionSuggestion : ObservableObject
     {
         "session" => "会话",
         "agent" => "智能体",
+        Octopus.Core.Agents.CollabMentionKinds.DeviceAgent => "设备",
         _ => "",
     };
     public bool HasKindBadge => KindBadge.Length > 0;

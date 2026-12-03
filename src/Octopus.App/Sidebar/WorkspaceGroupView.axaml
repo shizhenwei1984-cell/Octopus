@@ -7,29 +7,23 @@
              x:Class="Octopus.App.Sidebar.WorkspaceGroupView"
              x:DataType="vm:WorkspaceGroupViewModel">
     <StackPanel Spacing="1" Margin="0,2,0,4">
-        <!-- Workspace group header: expand chevron, folder/branch icon, name, linked issue pill, and per-workspace "+" button -->
+        <!-- Workspace group header: folder/branch icon, name, badges, trailing expand chevron, and per-workspace "+" button -->
         <Grid ColumnDefinitions="*,Auto" Margin="0,0,2,0">
             <Button x:Name="HeaderButton" Classes="row" Height="28"
                     Command="{Binding ToggleCommand}"
                     arc:Tooltip.Tip="{Binding HeaderTip}" arc:Tooltip.Side="Right"
                     AutomationProperties.Name="{Binding DisplayName}">
-                <Grid ColumnDefinitions="Auto,Auto,*,Auto,Auto,Auto,Auto" ColumnSpacing="5" Margin="4,0,4,0">
-                    <Panel VerticalAlignment="Center" Width="12">
-                        <lucide:LucideIcon Kind="ChevronDown" Size="12" IsVisible="{Binding IsExpanded}"
-                                           Foreground="{arc:ArcDesignTokenResource TextMuted}" />
-                        <lucide:LucideIcon Kind="ChevronRight" Size="12" IsVisible="{Binding !IsExpanded}"
-                                           Foreground="{arc:ArcDesignTokenResource TextMuted}" />
-                    </Panel>
-                    <Panel Grid.Column="1" VerticalAlignment="Center">
+                <Grid ColumnDefinitions="Auto,*,Auto,Auto,Auto,Auto,Auto,Auto" ColumnSpacing="5" Margin="4,0,4,0">
+                    <Panel Grid.Column="0" VerticalAlignment="Center">
                         <lucide:LucideIcon Kind="Folder" Size="13" IsVisible="{Binding IsDefault}"
                                            Foreground="{arc:ArcDesignTokenResource TextMuted}" />
                         <lucide:LucideIcon Kind="GitBranch" Size="13" IsVisible="{Binding IsWorktree}"
                                            Foreground="{arc:ArcDesignTokenResource AccentStrong}" />
                     </Panel>
-                    <TextBlock Grid.Column="2" Classes="caption" FontWeight="SemiBold" VerticalAlignment="Center"
+                    <TextBlock Grid.Column="1" Classes="caption" FontWeight="SemiBold" VerticalAlignment="Center"
                                Foreground="{arc:ArcDesignTokenResource Foreground}"
                                Text="{Binding DisplayName}" TextTrimming="CharacterEllipsis" />
-                    <Border Grid.Column="3" IsVisible="{Binding HasPathIssue}" VerticalAlignment="Center"
+                    <Border Grid.Column="2" IsVisible="{Binding HasPathIssue}" VerticalAlignment="Center"
                             Padding="4,0" CornerRadius="{arc:ArcDesignTokenResource RadiusPill}"
                             Background="{arc:ArcDesignTokenResource SurfaceMuted}"
                             arc:Tooltip.Tip="{Binding MissingTip}">
@@ -42,7 +36,7 @@
                                        Text="{Binding MissingBadgeText}" />
                         </StackPanel>
                     </Border>
-                    <Border Grid.Column="4" IsVisible="{Binding HasSandbox}" VerticalAlignment="Center"
+                    <Border Grid.Column="3" IsVisible="{Binding HasSandbox}" VerticalAlignment="Center"
                             Padding="4,0" CornerRadius="{arc:ArcDesignTokenResource RadiusPill}"
                             Background="{arc:ArcDesignTokenResource SurfaceMuted}"
                             arc:Tooltip.Tip="{Binding SandboxTip}">
@@ -55,11 +49,11 @@
                                        Text="{Binding SandboxBadgeText}" />
                         </StackPanel>
                     </Border>
-                    <lucide:LucideIcon Grid.Column="5" Kind="Pin" Size="11" VerticalAlignment="Center"
+                    <lucide:LucideIcon Grid.Column="4" Kind="Pin" Size="11" VerticalAlignment="Center"
                                        IsVisible="{Binding IsPinned}"
                                        Foreground="{arc:ArcDesignTokenResource TextMuted}"
                                        arc:Tooltip.Tip="{l:AppLangResource WorkspacePinnedTip}" />
-                    <Border Grid.Column="6" IsVisible="{Binding HasTask}" VerticalAlignment="Center"
+                    <Border Grid.Column="5" IsVisible="{Binding HasTask}" VerticalAlignment="Center"
                             Padding="5,0" CornerRadius="{arc:ArcDesignTokenResource RadiusPill}"
                             Background="{arc:ArcDesignTokenResource AccentSubtle}">
                         <TextBlock FontSize="{arc:ArcDesignTokenResource TypeXS}"
@@ -67,6 +61,24 @@
                                    Foreground="{arc:ArcDesignTokenResource AccentStrong}"
                                    Text="{Binding TaskKey}" />
                     </Border>
+                    <Border Grid.Column="6" IsVisible="{Binding IsOnDevice}" VerticalAlignment="Center"
+                            Padding="4,0" CornerRadius="{arc:ArcDesignTokenResource RadiusPill}"
+                            Background="{arc:ArcDesignTokenResource SurfaceMuted}"
+                            arc:Tooltip.Tip="{Binding DeviceTip}">
+                        <StackPanel Orientation="Horizontal" Spacing="3">
+                            <lucide:LucideIcon Kind="Monitor" Size="10" VerticalAlignment="Center"
+                                               Foreground="{arc:ArcDesignTokenResource AccentStrong}" />
+                            <TextBlock FontSize="10" FontWeight="Medium" MaxWidth="90" TextTrimming="CharacterEllipsis"
+                                       Foreground="{arc:ArcDesignTokenResource TextSecondary}"
+                                       Text="{Binding DeviceName}" />
+                            <lucide:LucideIcon Kind="TriangleAlert" Size="10" VerticalAlignment="Center"
+                                               IsVisible="{Binding IsDeviceMissing}"
+                                               Foreground="{arc:ArcDesignTokenResource Warning}" />
+                        </StackPanel>
+                    </Border>
+                    <lucide:LucideIcon Grid.Column="7" Classes="disclosure-chevron" Classes.expanded="{Binding IsExpanded}"
+                                       Kind="ChevronDown" Size="12" VerticalAlignment="Center"
+                                       Foreground="{arc:ArcDesignTokenResource TextMuted}" />
                 </Grid>
             </Button>
 

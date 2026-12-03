@@ -9,12 +9,18 @@ namespace Octopus.Storage;
 /// Persists Bot Group definitions in <c>&lt;DataDirectory&gt;/bot-groups.json</c> and per-group message transcripts
 /// and pending deliveries in <c>&lt;DataDirectory&gt;/bot-groups/&lt;groupId&gt;.json</c>.
 /// Updates mutate in-memory state immediately and debounce disk writes onto a pool thread, avoiding synchronous
-/// <c>FlushFileBuffers</c> stalls and write amplification during multi-bot turns. Clean rooms beyond
-/// <see cref="MaxCachedRooms"/> are evicted in LRU order to bound resident heap.
+/// <c>FlushFileBuffers</c> stalls and write amplification during multi-bot turns. A room is written from a copy taken
+/// under the lock and streamed to disk outside it, so a large transcript never holds up the next update. Clean rooms
+/// beyond <see cref="MaxCachedRooms"/> are evicted in LRU order to bound resident heap.
 /// </summary>
 public sealed class JsonBotGroupStore(IAppPaths paths) : IBotGroupStore, IDisposable
 {
-    private static readonly TimeSpan WriteDelay = TimeSpan.FromMilliseconds(300);
+    private const long WriteDelayMs = 300;
+    // Each write of a room is a whole rewrite: a big room waits for a longer pause in a busy round...
+    private const long MaxWriteDelayMs = 2000;
+    private const long WriteDelayPerMebibyteMs = 60;
+    // ...but changes never stay unwritten longer than this while updates keep coming.
+    private const long MaxWriteLatencyMs = 5000;
     internal const int MaxCachedRooms = 16;
 
     private readonly string _indexPath = Path.Combine(paths.DataDirectory, "bot-groups.json");
@@ -24,7 +30,14 @@ public sealed class JsonBotGroupStore(IAppPaths paths) : IBotGroupStore, IDispos
     private readonly Dictionary<string, LinkedListNode<RoomCacheEntry>> _rooms = new(StringComparer.Ordinal);
     private readonly LinkedList<RoomCacheEntry> _roomLru = new();
     private readonly HashSet<string> _dirtyRooms = new(StringComparer.Ordinal);
+    // Rooms copied for writing whose file is not on disk yet: they stay cached so a read cannot get the older file.
+    private readonly HashSet<string> _writingRooms = new(StringComparer.Ordinal);
+    // Reused by NormalizeRoom under _gate: a set the size of a big transcript is a large-object allocation per update.
+    private readonly HashSet<string> _normalizeIds = new(StringComparer.Ordinal);
+    private readonly HashSet<string> _normalizeOps = new(StringComparer.Ordinal);
     private Timer? _timer;
+    private long _dirtySince;
+    private long _pendingDelayMs;
     private volatile bool _loaded;
     private bool _indexDirty;
     private bool _disposed;
@@ -33,6 +46,8 @@ public sealed class JsonBotGroupStore(IAppPaths paths) : IBotGroupStore, IDispos
     {
         public string GroupId { get; } = groupId;
         public BotGroupRoomDocument Document { get; set; } = document;
+        /// <summary>About how large the room's file is, from its last read or write.</summary>
+        public long Bytes { get; set; }
     }
 
     public BotGroupsDocument Current
@@ -110,7 +125,7 @@ public sealed class JsonBotGroupStore(IAppPaths paths) : IBotGroupStore, IDispos
         {
             room = GetOrLoadRoomLocked(groupId);
             mutate(room);
-            room = NormalizeRoom(room, groupId);
+            room = NormalizeRoom(room, groupId, _normalizeIds, _normalizeOps);
             PutRoomLocked(groupId, room);
             _dirtyRooms.Add(groupId);
             if (_disposed)
@@ -119,7 +134,7 @@ public sealed class JsonBotGroupStore(IAppPaths paths) : IBotGroupStore, IDispos
             }
             else
             {
-                ScheduleWriteLocked();
+                ScheduleWriteLocked(_rooms.TryGetValue(groupId, out var entry) ? entry.Value.Bytes : 0);
             }
         }
         if (writeNow)
@@ -171,18 +186,29 @@ public sealed class JsonBotGroupStore(IAppPaths paths) : IBotGroupStore, IDispos
         WritePending();
     }
 
-    private void ScheduleWriteLocked()
+    /// <summary>
+    /// Arms the debounced write: after a pause of <see cref="WriteDelayMs"/> (longer for a big room, whose every write
+    /// is a whole rewrite), and no later than <see cref="MaxWriteLatencyMs"/> after the first unwritten change.
+    /// </summary>
+    private void ScheduleWriteLocked(long roomBytes = 0)
     {
+        var now = Environment.TickCount64;
+        if (_dirtySince == 0) _dirtySince = now;
+        _pendingDelayMs = Math.Max(_pendingDelayMs, WriteDelayFor(roomBytes));
+        var due = Math.Min(now + _pendingDelayMs, _dirtySince + MaxWriteLatencyMs);
         _timer ??= new Timer(_ => WritePending());
-        _timer.Change(WriteDelay, Timeout.InfiniteTimeSpan);
+        _timer.Change(TimeSpan.FromMilliseconds(Math.Max(0, due - now)), Timeout.InfiniteTimeSpan);
     }
+
+    internal static long WriteDelayFor(long roomBytes) =>
+        Math.Clamp(WriteDelayMs + roomBytes / (1024 * 1024) * WriteDelayPerMebibyteMs, WriteDelayMs, MaxWriteDelayMs);
 
     private void WritePending()
     {
         lock (_writeGate)
         {
             byte[]? indexBytes = null;
-            List<(string GroupId, byte[] Bytes)>? roomPayloads = null;
+            List<(string GroupId, BotGroupRoomDocument Snapshot)>? rooms = null;
 
             lock (_gate)
             {
@@ -190,6 +216,8 @@ public sealed class JsonBotGroupStore(IAppPaths paths) : IBotGroupStore, IDispos
                 {
                     return;
                 }
+                _dirtySince = 0;
+                _pendingDelayMs = 0;
 
                 if (_indexDirty)
                 {
@@ -199,19 +227,19 @@ public sealed class JsonBotGroupStore(IAppPaths paths) : IBotGroupStore, IDispos
 
                 if (_dirtyRooms.Count > 0)
                 {
-                    roomPayloads = new List<(string, byte[])>(_dirtyRooms.Count);
+                    rooms = new List<(string, BotGroupRoomDocument)>(_dirtyRooms.Count);
                     foreach (var groupId in _dirtyRooms)
                     {
                         if (_rooms.TryGetValue(groupId, out var node))
                         {
-                            var bytes = JsonSerializer.SerializeToUtf8Bytes(node.Value.Document, OctopusJsonContext.FileTypeInfo<BotGroupRoomDocument>());
-                            roomPayloads.Add((groupId, bytes));
+                            // Serializing a transcript of many megabytes here would hold every update (and the UI
+                            // thread behind it) for as long; copying its objects takes a few milliseconds.
+                            rooms.Add((groupId, node.Value.Document.Copy()));
+                            _writingRooms.Add(groupId);
                         }
                     }
                     _dirtyRooms.Clear();
                 }
-
-                EvictCleanRoomsLocked();
             }
 
             if (indexBytes is not null)
@@ -231,28 +259,38 @@ public sealed class JsonBotGroupStore(IAppPaths paths) : IBotGroupStore, IDispos
                 }
             }
 
-            if (roomPayloads is not null)
+            if (rooms is not null)
             {
-                foreach (var (groupId, bytes) in roomPayloads)
+                foreach (var (groupId, snapshot) in rooms)
                 {
+                    long? written = null;
                     try
                     {
                         UnixFile.EnsurePrivateDirectory(_roomsDir);
-                        AtomicFile.WriteAllBytes(RoomPath(groupId), bytes);
+                        var path = RoomPath(groupId);
+                        AtomicFile.WriteJson(path, snapshot, OctopusJsonContext.FileTypeInfo<BotGroupRoomDocument>());
+                        written = new FileInfo(path).Length;
                         LastError = null;
                     }
                     catch (Exception e) when (e is IOException or UnauthorizedAccessException or NotSupportedException)
                     {
                         LastError = e;
-                        lock (_gate)
+                    }
+                    lock (_gate)
+                    {
+                        _writingRooms.Remove(groupId);
+                        if (_rooms.TryGetValue(groupId, out var node))
                         {
-                            if (_rooms.ContainsKey(groupId))
-                            {
-                                _dirtyRooms.Add(groupId);
-                            }
+                            if (written is { } bytes) node.Value.Bytes = bytes;
+                            else _dirtyRooms.Add(groupId);
                         }
                     }
                 }
+            }
+
+            lock (_gate)
+            {
+                EvictCleanRoomsLocked();
             }
         }
     }
@@ -296,15 +334,17 @@ public sealed class JsonBotGroupStore(IAppPaths paths) : IBotGroupStore, IDispos
 
         var path = RoomPath(groupId);
         BotGroupRoomDocument room;
+        long bytes = 0;
         if (!File.Exists(path) || !AtomicFile.TryReadAllText(path, out var text))
         {
             room = NormalizeRoom(null, groupId);
         }
         else
         {
+            bytes = text.Length;
             try
             {
-                room = NormalizeRoom(JsonSerializer.Deserialize(text, OctopusJsonContext.FileTypeInfo<BotGroupRoomDocument>()), groupId);
+                room = NormalizeRoom(JsonSerializer.Deserialize(text, OctopusJsonContext.FileTypeInfo<BotGroupRoomDocument>()), groupId, _normalizeIds, _normalizeOps);
             }
             catch (JsonException)
             {
@@ -313,6 +353,7 @@ public sealed class JsonBotGroupStore(IAppPaths paths) : IBotGroupStore, IDispos
             }
         }
         PutRoomLocked(groupId, room);
+        _rooms[groupId].Value.Bytes = bytes;
         EvictCleanRoomsLocked();
         return room;
     }
@@ -349,7 +390,7 @@ public sealed class JsonBotGroupStore(IAppPaths paths) : IBotGroupStore, IDispos
         while (_rooms.Count > MaxCachedRooms && cursor is not null)
         {
             var prev = cursor.Previous;
-            if (!_dirtyRooms.Contains(cursor.Value.GroupId))
+            if (!_dirtyRooms.Contains(cursor.Value.GroupId) && !_writingRooms.Contains(cursor.Value.GroupId))
             {
                 _rooms.Remove(cursor.Value.GroupId);
                 _roomLru.Remove(cursor);
@@ -422,7 +463,9 @@ public sealed class JsonBotGroupStore(IAppPaths paths) : IBotGroupStore, IDispos
         return document;
     }
 
-    public static BotGroupRoomDocument NormalizeRoom(BotGroupRoomDocument? room, string groupId)
+    public static BotGroupRoomDocument NormalizeRoom(BotGroupRoomDocument? room, string groupId) => NormalizeRoom(room, groupId, null, null);
+
+    private static BotGroupRoomDocument NormalizeRoom(BotGroupRoomDocument? room, string groupId, HashSet<string>? idScratch, HashSet<string>? opScratch)
     {
         room ??= new BotGroupRoomDocument();
         room.Version = Math.Max(1, room.Version);
@@ -430,7 +473,8 @@ public sealed class JsonBotGroupStore(IAppPaths paths) : IBotGroupStore, IDispos
         room.Messages ??= [];
         room.PendingDeliveries ??= [];
 
-        var seenMessages = new HashSet<string>(room.Messages.Count, StringComparer.Ordinal);
+        var seenMessages = idScratch ?? new HashSet<string>(room.Messages.Count, StringComparer.Ordinal);
+        seenMessages.Clear();
         var needsMessageCompact = false;
         for (var i = 0; i < room.Messages.Count; i++)
         {
@@ -450,32 +494,18 @@ public sealed class JsonBotGroupStore(IAppPaths paths) : IBotGroupStore, IDispos
         var maxSeq = 0L;
         var prevSeq = long.MinValue;
         var isSorted = true;
-        HashSet<string>? seenOps = null;
+        var seenOps = opScratch;
         for (var i = 0; i < room.Messages.Count; i++)
         {
             var msg = room.Messages[i];
             msg.Id = msg.Id.Trim();
             msg.GroupId = room.GroupId;
             msg.Turns ??= [];
-            if (msg.Turns.Count > 0)
+            if (msg.Turns.Count > 0 && !TurnsAreDistinct(msg.Turns, ref seenOps))
             {
                 seenOps ??= new HashSet<string>(StringComparer.Ordinal);
                 seenOps.Clear();
-                var needsTurnCompact = false;
-                for (var t = 0; t < msg.Turns.Count; t++)
-                {
-                    var turn = msg.Turns[t];
-                    if (turn is null || string.IsNullOrWhiteSpace(turn.OperationId) || !seenOps.Add(turn.OperationId.Trim()))
-                    {
-                        needsTurnCompact = true;
-                        break;
-                    }
-                }
-                if (needsTurnCompact)
-                {
-                    seenOps.Clear();
-                    msg.Turns.RemoveAll(t => t is null || string.IsNullOrWhiteSpace(t.OperationId) || !seenOps.Add(t.OperationId.Trim()));
-                }
+                msg.Turns.RemoveAll(t => t is null || string.IsNullOrWhiteSpace(t.OperationId) || !seenOps.Add(t.OperationId.Trim()));
             }
             if (msg.Sequence < prevSeq) isSorted = false;
             prevSeq = msg.Sequence;
@@ -487,9 +517,11 @@ public sealed class JsonBotGroupStore(IAppPaths paths) : IBotGroupStore, IDispos
         }
         room.NextSequence = Math.Max(room.NextSequence, maxSeq + 1);
 
+        seenMessages.Clear();
+        seenOps?.Clear();
         if (room.PendingDeliveries.Count > 0)
         {
-            var seenPending = new HashSet<string>(room.PendingDeliveries.Count, StringComparer.Ordinal);
+            var seenPending = seenMessages;
             room.PendingDeliveries.RemoveAll(p =>
                 p is null
                 || string.IsNullOrWhiteSpace(p.OperationId)
@@ -497,6 +529,33 @@ public sealed class JsonBotGroupStore(IAppPaths paths) : IBotGroupStore, IDispos
         }
 
         return room;
+    }
+
+    // This runs over every message on every update. A message has a handful of turns, and comparing their operation
+    // ids pairwise is far cheaper than clearing a set and hashing each of them.
+    private static bool TurnsAreDistinct(List<BotGroupTurn> turns, ref HashSet<string>? scratch)
+    {
+        if (turns.Count <= 16)
+        {
+            for (var a = 0; a < turns.Count; a++)
+            {
+                var turn = turns[a];
+                if (turn is null || string.IsNullOrWhiteSpace(turn.OperationId)) return false;
+                var id = turn.OperationId.AsSpan().Trim();
+                for (var b = 0; b < a; b++)
+                {
+                    if (id.SequenceEqual(turns[b].OperationId.AsSpan().Trim())) return false;
+                }
+            }
+            return true;
+        }
+        scratch ??= new HashSet<string>(StringComparer.Ordinal);
+        scratch.Clear();
+        foreach (var turn in turns)
+        {
+            if (turn is null || string.IsNullOrWhiteSpace(turn.OperationId) || !scratch.Add(turn.OperationId.Trim())) return false;
+        }
+        return true;
     }
 
     private static void NormalizeMembers(List<BotGroupMember> members)

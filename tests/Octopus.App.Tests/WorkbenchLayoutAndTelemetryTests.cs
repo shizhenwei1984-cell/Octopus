@@ -8,6 +8,7 @@ using Octopus.App.Localization;
 using Octopus.App.Services;
 using Octopus.App.Shell;
 using Octopus.App.Sidebar;
+using Octopus.Core.Agents;
 using Octopus.Core.Projects;
 using Octopus.Core.Settings;
 using Octopus.Storage;
@@ -279,5 +280,46 @@ public class WorkbenchLayoutAndTelemetryTests
         {
             window.Close();
         }
+    }
+
+    [AvaloniaFact, FreshApp]
+    public void MinimalComposerFooter_Hides_When_Idle_And_Shows_Live_Telemetry_On_Turn()
+    {
+        var projects = AppHost.Get<IProjectService>();
+        var project = AddProject("FooterTelemetry");
+        var item = new ProjectItem { Kind = ProjectItemKind.Agent, AgentId = "claude", Title = "Main", Surface = AgentSurface.Gui };
+        projects.AddItem(project, item);
+
+        var tabRegistry = AppHost.Get<Octopus.App.Workspace.ITabContentRegistry>();
+        var control = tabRegistry.GetOrCreate(project, item);
+        var vm = Assert.IsType<Octopus.App.AgentGui.AgentGuiTabViewModel>(control.DataContext);
+        var telemetry = AppHost.Get<ISessionTelemetryService>();
+        Frames.Pump();
+
+        // Idle fresh session stays completely quiet (no "TPS --" noise).
+        Assert.False(vm.HasComposerFooterTelemetry);
+        Assert.NotEmpty(vm.ComposerFooterShortcutHint);
+
+        // Streaming chunk surfaces live speed in the minimal footer caption.
+        telemetry.RecordTurnStart(item.Id, "claude", "Claude Code", "claude-sonnet-4");
+        telemetry.RecordStreamChunk(item.Id, "Streaming tokens for speed calculation in composer footer.", isThought: false);
+        Frames.Pump();
+        Assert.True(vm.HasComposerFooterTelemetry);
+        Assert.True(vm.IsComposerFooterStreaming);
+        Assert.Contains("tok/s", vm.ComposerFooterTelemetryText);
+
+        // Turn completion surfaces speed + cache hit rate and clears streaming accent.
+        telemetry.RecordTurnComplete(
+            item.Id,
+            "claude",
+            "Claude Code",
+            "claude-sonnet-4",
+            new AcpUsage { InputTokens = 2_000, OutputTokens = 500, CachedReadTokens = 18_000, TotalTokens = 20_500 },
+            elapsedSeconds: 5.0);
+        Frames.Pump();
+        Assert.True(vm.HasComposerFooterTelemetry);
+        Assert.False(vm.IsComposerFooterStreaming);
+        Assert.Contains("100 tok/s", vm.ComposerFooterTelemetryText);
+        Assert.Contains("90%", vm.ComposerFooterTelemetryText);
     }
 }

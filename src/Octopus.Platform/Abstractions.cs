@@ -92,6 +92,9 @@ public interface ILoginEnvironment
 {
     /// <summary>The login environment; the process environment when it cannot be read. Cached after the first call.</summary>
     Task<IReadOnlyDictionary<string, string>> GetAsync(CancellationToken cancellationToken = default);
+
+    /// <summary>Re-reads the login environment and replaces the cached snapshot so newly installed tools and shell profile PATH edits are discovered.</summary>
+    Task<IReadOnlyDictionary<string, string>> RefreshAsync(CancellationToken cancellationToken = default) => GetAsync(cancellationToken);
 }
 
 /// <summary>Builds the environment of a terminal's child process.</summary>

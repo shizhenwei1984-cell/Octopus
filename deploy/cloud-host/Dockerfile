@@ -70,27 +70,15 @@ RUN if id -u ubuntu >/dev/null 2>&1; then \
     && echo "octo ALL=(ALL) NOPASSWD:ALL" > /etc/sudoers.d/octo \
     && chmod 0440 /etc/sudoers.d/octo
 
-COPY --from=build /out/host /opt/octopus-host
-RUN ln -sf /opt/octopus-host/octopus-host /usr/local/bin/octopus-host \
-    && chmod +x /opt/octopus-host/octopus-host /opt/octopus-host/octopus-signal
-
-USER octo
-WORKDIR /home/octo
-
-ENV HOME=/home/octo \
-    LANG=en_US.UTF-8 \
-    LC_ALL=en_US.UTF-8 \
-    OCTOPUS_DATA_DIR=/home/octo/.octopus \
-    PATH="/home/octo/.local/bin:/home/octo/.local/share/fnm/aliases/default/bin:${PATH}"
-
-# Install fnm + Node LTS, uv (Python), and coding agent CLIs into /opt/tools or user home.
+# Install fnm + Node LTS, uv + latest stable Python, and coding agent CLIs into /usr/local/share/octo-tools.
+# Placed before COPY --from=build so host code rebuilds reuse this toolchain layer from BuildKit cache.
 # Note: in production, mounting a persistent XFS volume over /home/octo hides files baked inside /home/octo,
 # so tool binaries live under /usr/local/share/octo-tools and are added to PATH.
-USER root
 ENV FNM_DIR=/usr/local/share/octo-tools/fnm \
     UV_INSTALL_DIR=/usr/local/bin \
+    UV_PYTHON_INSTALL_DIR=/usr/local/share/octo-tools/python \
     NPM_CONFIG_PREFIX=/usr/local/share/octo-tools/npm
-RUN mkdir -p "${FNM_DIR}" "${NPM_CONFIG_PREFIX}" \
+RUN mkdir -p "${FNM_DIR}" "${NPM_CONFIG_PREFIX}" "${UV_PYTHON_INSTALL_DIR}" \
     && curl -fsSL https://fnm.vercel.app/install | bash -s -- --install-dir /usr/local/bin --skip-shell \
     && fnm install --lts \
     && fnm default lts-latest \
@@ -98,9 +86,27 @@ RUN mkdir -p "${FNM_DIR}" "${NPM_CONFIG_PREFIX}" \
     && ln -sf "$(fnm exec --using=lts-latest which npm)" /usr/local/bin/npm \
     && ln -sf "$(fnm exec --using=lts-latest which npx)" /usr/local/bin/npx \
     && curl -LsSf https://astral.sh/uv/install.sh | sh \
+    && uv python install \
+    && PY_BIN="$(ls -d "${UV_PYTHON_INSTALL_DIR}"/cpython-3*/bin | sort -V | tail -1)" \
+    && ln -sf "${PY_BIN}/python3" /usr/local/bin/python3 \
+    && ln -sf "${PY_BIN}/python3" /usr/local/bin/python \
+    && ln -sf "${PY_BIN}/pip3" /usr/local/bin/pip3 \
+    && ln -sf "${PY_BIN}/pip3" /usr/local/bin/pip \
     && npm install -g @anthropic-ai/claude-code @openai/codex @agentclientprotocol/claude-agent-acp @agentclientprotocol/codex-acp \
     && chown -R octo:octo /usr/local/share/octo-tools
-ENV PATH="/usr/local/share/octo-tools/npm/bin:${PATH}"
+
+COPY --from=build /out/host /opt/octopus-host
+RUN ln -sf /opt/octopus-host/octopus-host /usr/local/bin/octopus-host \
+    && chmod +x /opt/octopus-host/octopus-host /opt/octopus-host/octopus-signal \
+    && mkdir -p /var/lib/octopus \
+    && chown octo:octo /var/lib/octopus \
+    && chmod 0700 /var/lib/octopus
+
+ENV HOME=/home/octo \
+    LANG=en_US.UTF-8 \
+    LC_ALL=en_US.UTF-8 \
+    OCTOPUS_DATA_DIR=/var/lib/octopus \
+    PATH="/usr/local/share/octo-tools/npm/bin:/home/octo/.local/bin:/home/octo/.local/share/fnm/aliases/default/bin:${PATH}"
 
 USER octo
 WORKDIR /home/octo

@@ -1,6 +1,7 @@
 <UserControl xmlns="https://github.com/avaloniaui"
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
              xmlns:arc="https://github.com/AIDotNet/TKCode.Arc"
+             xmlns:common="using:Octopus.App.Common"
              xmlns:l="using:Octopus.App.Localization"
              xmlns:lucide="https://github.com/AIDotNet/TKCode.Arc/lucide"
              xmlns:ex="using:Octopus.App.Explorer"
@@ -85,15 +86,34 @@
                         Icon="{x:Static arc:ArcIcons.FileText}" />
 
         <Panel x:Name="ContentStage" Grid.Row="3" ClipToBounds="True">
-            <files:FilesTabView IsVisible="{Binding IsFilesTab}" />
+            <!-- Each tab view is lazily realized the first time the panel is active on that tab (saves ~995 lines of startup XAML). -->
+            <Panel IsVisible="{Binding IsFilesTab}">
+                <common:DeferredContent IsRealized="{Binding IsFilesTabRealized}">
+                    <DataTemplate x:DataType="ex:ExplorerPanelViewModel">
+                        <files:FilesTabView />
+                    </DataTemplate>
+                </common:DeferredContent>
+            </Panel>
             <Panel IsVisible="{Binding IsGitTab}">
-                <git:GitTabView DataContext="{Binding Git}" />
+                <common:DeferredContent IsRealized="{Binding IsGitTabRealized}">
+                    <DataTemplate x:DataType="ex:ExplorerPanelViewModel">
+                        <git:GitTabView DataContext="{Binding Git}" />
+                    </DataTemplate>
+                </common:DeferredContent>
             </Panel>
             <Panel IsVisible="{Binding IsTunnelsTab}">
-                <tunnels:TunnelsTabView DataContext="{Binding Tunnels}" />
+                <common:DeferredContent IsRealized="{Binding IsTunnelsTabRealized}">
+                    <DataTemplate x:DataType="ex:ExplorerPanelViewModel">
+                        <tunnels:TunnelsTabView DataContext="{Binding Tunnels}" />
+                    </DataTemplate>
+                </common:DeferredContent>
             </Panel>
             <Panel IsVisible="{Binding IsSessionsTab}">
-                <sessions:SessionsTabView DataContext="{Binding Sessions}" />
+                <common:DeferredContent IsRealized="{Binding IsSessionsTabRealized}">
+                    <DataTemplate x:DataType="ex:ExplorerPanelViewModel">
+                        <sessions:SessionsTabView DataContext="{Binding Sessions}" />
+                    </DataTemplate>
+                </common:DeferredContent>
             </Panel>
             <!-- Lazy-mounted singleton Subagent message panel: null when inactive or off-tab so 0 visual nodes stay resident. -->
             <ContentControl Content="{Binding MountedSubagent}" IsVisible="{Binding IsSubagentTab}">

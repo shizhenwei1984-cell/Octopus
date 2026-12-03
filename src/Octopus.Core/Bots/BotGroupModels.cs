@@ -148,6 +148,9 @@ public sealed class BotGroupFileChange
     public string Kind { get; set; } = "edit";
     public int AddedLines { get; set; }
     public int RemovedLines { get; set; }
+
+    /// <summary>A copy that stays as it is while the original keeps changing (for writing it out).</summary>
+    public BotGroupFileChange Copy() => (BotGroupFileChange)MemberwiseClone();
 }
 
 /// <summary>One bot turn triggered by a <see cref="BotGroupMessage"/>.</summary>
@@ -170,6 +173,15 @@ public sealed class BotGroupTurn
     public List<BotGroupFileChange>? ImpactedFiles { get; set; }
     public DateTimeOffset CreatedAt { get; set; } = DateTimeOffset.UtcNow;
     public DateTimeOffset? CompletedAt { get; set; }
+
+    /// <summary>A copy that stays as it is while the original keeps changing; texts are shared, they never change in place.</summary>
+    public BotGroupTurn Copy()
+    {
+        var copy = (BotGroupTurn)MemberwiseClone();
+        copy.HandedOff = HandedOff?.ToList();
+        copy.ImpactedFiles = ImpactedFiles?.ConvertAll(f => f.Copy());
+        return copy;
+    }
 }
 
 /// <summary>One entry in a Bot Group room or thread transcript.</summary>
@@ -210,6 +222,15 @@ public sealed class BotGroupMessage
 
     public long EffectiveRootSequence => RootSequence ?? Sequence;
     public string EffectiveRootRequestId => string.IsNullOrWhiteSpace(RootRequestId) ? Id : RootRequestId!;
+
+    /// <summary>A copy that stays as it is while the original keeps changing; texts are shared, they never change in place.</summary>
+    public BotGroupMessage Copy()
+    {
+        var copy = (BotGroupMessage)MemberwiseClone();
+        copy.PausedTargetBotIds = PausedTargetBotIds?.ToList();
+        copy.Turns = Turns.ConvertAll(t => t.Copy());
+        return copy;
+    }
 }
 
 /// <summary>Persisted pending delivery entry written atomically with a reserved turn and cleared after admission.</summary>
@@ -221,6 +242,9 @@ public sealed class BotGroupPendingDelivery
     public string? ThreadId { get; set; }
     public string ContextJson { get; set; } = "[]";
     public DateTimeOffset CreatedAt { get; set; } = DateTimeOffset.UtcNow;
+
+    /// <summary>A copy that stays as it is while the original keeps changing.</summary>
+    public BotGroupPendingDelivery Copy() => (BotGroupPendingDelivery)MemberwiseClone();
 }
 
 /// <summary>Persisted index of all Bot Groups in <c>bot-groups.json</c>.</summary>
@@ -238,4 +262,16 @@ public sealed class BotGroupRoomDocument
     public long NextSequence { get; set; } = 1;
     public List<BotGroupMessage> Messages { get; set; } = [];
     public List<BotGroupPendingDelivery> PendingDeliveries { get; set; } = [];
+
+    /// <summary>
+    /// A copy that stays as it is while the original keeps changing, so it can be written out without holding up
+    /// the next change. Only the objects are copied: even a room of many megabytes takes a few milliseconds.
+    /// </summary>
+    public BotGroupRoomDocument Copy()
+    {
+        var copy = (BotGroupRoomDocument)MemberwiseClone();
+        copy.Messages = Messages.ConvertAll(m => m.Copy());
+        copy.PendingDeliveries = PendingDeliveries.ConvertAll(p => p.Copy());
+        return copy;
+    }
 }

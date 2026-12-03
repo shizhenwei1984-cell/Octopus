@@ -221,7 +221,8 @@ public sealed class ItemLaunchService(
         }
         else if (backends is not null)
         {
-            var resolved = backends.ResolveAsync(definition, profile, project, launch, defaultModel: current.Agents.DefaultModel).GetAwaiter().GetResult();
+            // Run on the thread pool so any inner await without ConfigureAwait(false) cannot deadlock on Avalonia's UI SynchronizationContext.
+            var resolved = Task.Run(() => backends.ResolveAsync(definition, profile, project, launch, defaultModel: current.Agents.DefaultModel)).GetAwaiter().GetResult();
             backendEnv = resolved.Environment;
             unsetEnv = resolved.UnsetEnvironment;
             modelPrefix = resolved.ModelPrefix;

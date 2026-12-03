@@ -18,6 +18,8 @@ public sealed class BoundMarkdown : Decorator
 
     private readonly Markdown _markdown = new();
     private MarkdownBlockViewModel? _subscribed;
+    private StreamMark.Avalonia.MarkdownStream? _activeStream;
+    private bool _sealedInPlace;
     private bool _attached;
 
     public BoundMarkdown()
@@ -36,6 +38,8 @@ public sealed class BoundMarkdown : Decorator
         base.OnPropertyChanged(change);
         if (change.Property == BlockProperty)
         {
+            _activeStream = null;
+            _sealedInPlace = false;
             UpdateSubscription(change.GetNewValue<MarkdownBlockViewModel?>());
             if (_attached)
             {
@@ -57,6 +61,13 @@ public sealed class BoundMarkdown : Decorator
         base.OnDetachedFromVisualTree(e);
         _attached = false;
         UpdateSubscription(null);
+        // Release the completed stream once off-screen so GC can reclaim its parser state; re-attach hydrates from StaticText.
+        if (_sealedInPlace)
+        {
+            _markdown.Stream = null;
+            _activeStream = null;
+            _sealedInPlace = false;
+        }
     }
 
     private void UpdateSubscription(MarkdownBlockViewModel? target)
@@ -81,6 +92,8 @@ public sealed class BoundMarkdown : Decorator
         var block = Block;
         if (block is null)
         {
+            _activeStream = null;
+            _sealedInPlace = false;
             if (_markdown.Stream is not null) _markdown.Stream = null;
             if (!string.IsNullOrEmpty(_markdown.Text)) _markdown.Text = "";
             return;
@@ -88,13 +101,26 @@ public sealed class BoundMarkdown : Decorator
 
         if (block.Stream is { } stream)
         {
+            _sealedInPlace = false;
             if (!ReferenceEquals(_markdown.Stream, stream))
             {
+                _activeStream = stream;
                 _markdown.Stream = stream;
             }
             return;
         }
 
+        // Fast path: when Seal() completes the exact stream this attached control was already rendering,
+        // stream.Complete() has already finalized the StreamMark visual tree (syntax highlighting + Mermaid).
+        // Keep the live visual tree intact instead of discarding it and synchronously re-parsing on the UI thread.
+        if (_activeStream is not null && ReferenceEquals(_markdown.Stream, _activeStream))
+        {
+            _sealedInPlace = true;
+            return;
+        }
+
+        _activeStream = null;
+        _sealedInPlace = false;
         var clearedStream = false;
         if (_markdown.Stream is not null)
         {

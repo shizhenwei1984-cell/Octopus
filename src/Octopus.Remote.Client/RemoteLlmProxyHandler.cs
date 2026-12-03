@@ -70,9 +70,18 @@ public sealed class RemoteLlmProxyHandler : IDisposable
     private readonly ConcurrentDictionary<(RemoteConnection Connection, uint Channel), CancellationTokenSource> _inFlight = new();
     private readonly ConcurrentDictionary<(RemoteConnection Connection, uint Channel), IncomingBodyBuffer> _incomingBodies = new();
 
-    public RemoteLlmProxyHandler(ILlmTunnelProviderResolver resolver, HttpClient? httpClient = null)
+    private readonly string? _grantStorePath;
+    private readonly object _storeGate = new();
+
+    /// <param name="grantStorePath">
+    /// Optional file the issued grants are kept in, so remote CLIs that outlive this app (or are resumed after an
+    /// upgrade restart) still find their grant once the host reconnects and rebinds. Without it grants die with the process.
+    /// </param>
+    public RemoteLlmProxyHandler(ILlmTunnelProviderResolver resolver, HttpClient? httpClient = null, string? grantStorePath = null)
     {
         _resolver = resolver;
+        _grantStorePath = grantStorePath;
+        LoadGrants();
         if (httpClient is not null)
         {
             _http = httpClient;
@@ -99,7 +108,45 @@ public sealed class RemoteLlmProxyHandler : IDisposable
         if (string.IsNullOrWhiteSpace(providerId)) throw new ArgumentException("Provider id is required.", nameof(providerId));
         var token = Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(32));
         _grants[token] = new GrantRecord(token, hostId, providerId);
+        SaveGrants();
         return token;
+    }
+
+    private void LoadGrants()
+    {
+        if (_grantStorePath is null || !File.Exists(_grantStorePath)) return;
+        try
+        {
+            foreach (var line in File.ReadAllLines(_grantStorePath))
+            {
+                var parts = line.Split('\t');
+                if (parts.Length != 3 || parts.Any(string.IsNullOrWhiteSpace)) continue;
+                _grants[parts[0]] = new GrantRecord(parts[0], parts[1], parts[2]);
+            }
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+        }
+    }
+
+    private void SaveGrants()
+    {
+        if (_grantStorePath is null) return;
+        lock (_storeGate)
+        {
+            try
+            {
+                var lines = _grants.Values.Select(g => $"{g.Token}\t{g.HostId}\t{g.ProviderId}");
+                Directory.CreateDirectory(Path.GetDirectoryName(_grantStorePath)!);
+                var temp = _grantStorePath + ".tmp";
+                File.WriteAllLines(temp, lines);
+                if (!OperatingSystem.IsWindows()) File.SetUnixFileMode(temp, UnixFileMode.UserRead | UnixFileMode.UserWrite);
+                File.Move(temp, _grantStorePath, overwrite: true);
+            }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+            {
+            }
+        }
     }
 
     /// <summary>Returns all active grant tokens currently issued for <paramref name="hostId"/>.</summary>
@@ -130,18 +177,18 @@ public sealed class RemoteLlmProxyHandler : IDisposable
 
         _ = connection.Completion.ContinueWith(_ => CleanupConnection(connection), TaskScheduler.Default);
 
-        // If this host already had active grants from before a disconnect, rebind them immediately.
+        // If this host already had active grants from before a disconnect, rebind them immediately (with bounded retries).
         var existing = GrantsForHost(hostId);
         if (existing.Count > 0 && client.SupportsLlmTunnel)
         {
-            _ = RebindAsync(connection, existing);
+            _ = RebindWithRetryAsync(connection, existing);
         }
     }
 
     /// <summary>Revokes a single grant locally and notifies the remote host if connected.</summary>
     public async Task RevokeGrantAsync(string grantToken, RemoteHostClient? client = null, CancellationToken cancellationToken = default)
     {
-        _grants.TryRemove(grantToken, out _);
+        if (_grants.TryRemove(grantToken, out _)) SaveGrants();
         if (client is { SupportsLlmTunnel: true })
         {
             try
@@ -169,18 +216,39 @@ public sealed class RemoteLlmProxyHandler : IDisposable
         }
     }
 
-    private static async Task RebindAsync(RemoteConnection connection, IReadOnlyList<string> tokens)
+    private static readonly int[] RebindRetryDelaysMs = [200, 500, 1000, 2000];
+
+    private static async Task RebindWithRetryAsync(RemoteConnection connection, IReadOnlyList<string> tokens)
     {
-        try
+        var payload = new LlmProxyRebindMessage { GrantTokens = [.. tokens] };
+        for (var attempt = 0; attempt <= RebindRetryDelaysMs.Length; attempt++)
         {
-            await connection.RequestAsync(
-                RemoteMethods.LlmProxyRebind,
-                new LlmProxyRebindMessage { GrantTokens = [.. tokens] },
-                RemoteJsonContext.Default.LlmProxyRebindMessage,
-                RemoteJsonContext.Default.Nothing).ConfigureAwait(false);
-        }
-        catch (Exception e) when (e is IOException or RemoteException or OperationCanceledException)
-        {
+            if (connection.Completion.IsCompleted) return;
+            try
+            {
+                await connection.RequestAsync(
+                    RemoteMethods.LlmProxyRebind,
+                    payload,
+                    RemoteJsonContext.Default.LlmProxyRebindMessage,
+                    RemoteJsonContext.Default.Nothing).ConfigureAwait(false);
+                return;
+            }
+            catch (RemoteException)
+            {
+                return;
+            }
+            catch (Exception e) when (e is IOException or OperationCanceledException or ObjectDisposedException)
+            {
+                if (attempt == RebindRetryDelaysMs.Length || connection.Completion.IsCompleted) return;
+                try
+                {
+                    await Task.Delay(RebindRetryDelaysMs[attempt]).ConfigureAwait(false);
+                }
+                catch (OperationCanceledException)
+                {
+                    return;
+                }
+            }
         }
     }
 
@@ -205,8 +273,7 @@ public sealed class RemoteLlmProxyHandler : IDisposable
     {
         if (_inFlight.TryRemove((connection, channel), out var cts))
         {
-            try { cts.Cancel(); } catch { }
-            cts.Dispose();
+            try { cts.Cancel(); } catch (ObjectDisposedException) { }
         }
         if (_incomingBodies.TryRemove((connection, channel), out var buf))
         {
@@ -220,8 +287,7 @@ public sealed class RemoteLlmProxyHandler : IDisposable
         {
             if (ReferenceEquals(key.Connection, connection) && _inFlight.TryRemove(key, out var cts))
             {
-                try { cts.Cancel(); } catch { }
-                cts.Dispose();
+                try { cts.Cancel(); } catch (ObjectDisposedException) { }
             }
         }
         foreach (var key in _incomingBodies.Keys)
@@ -297,6 +363,7 @@ public sealed class RemoteLlmProxyHandler : IDisposable
         catch
         {
             CancelCall(connection, request.Channel);
+            callCts.Dispose();
             throw;
         }
 
@@ -352,6 +419,7 @@ public sealed class RemoteLlmProxyHandler : IDisposable
         {
             httpReq.Dispose();
             CancelCall(connection, request.Channel);
+            callCts.Dispose();
             return new LlmProxyOpenResultMessage
             {
                 StatusCode = e is OperationCanceledException ? 499 : 502,
@@ -423,10 +491,8 @@ public sealed class RemoteLlmProxyHandler : IDisposable
             }
             response.Dispose();
             httpReq.Dispose();
-            if (_inFlight.TryRemove(key, out var removed))
-            {
-                removed.Dispose();
-            }
+            _inFlight.TryRemove(key, out _);
+            callCts.Dispose();
         }
     }
 

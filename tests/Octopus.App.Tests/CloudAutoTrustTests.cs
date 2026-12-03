@@ -230,6 +230,53 @@ public sealed class CloudAutoTrustTests
         Assert.True(switcher.ShowOfflineBanner);
     }
 
+    [AvaloniaFact, FreshApp]
+    public async Task CloudAutoStart_CleansUpRetiredCloudPeerAndProjectsWhenDeviceIdRotates()
+    {
+        var cloud = AppHost.Get<CloudAutoStartService>();
+        var runtime = AppHost.Get<RemoteClientRuntime>();
+        var projects = AppHost.Get<Octopus.App.Services.IProjectService>();
+        var switcher = AppHost.Get<DeviceSwitcherViewModel>();
+
+        using var oldCloudId = DeviceIdentity.Create();
+        using var newCloudId = DeviceIdentity.Create();
+        using var winId = DeviceIdentity.Create();
+
+        // Seed an old Cloud peer (via=account) + a normal paired PC (via=password) + projects on both.
+        runtime.Hosts.Add(oldCloudId.PublicKey, new DeviceDescription("Octopus Cloud", DeviceKind.Desktop), [], PairedVia.Account);
+        runtime.Hosts.Add(winId.PublicKey, new DeviceDescription("Win", DeviceKind.Desktop), [], PairedVia.Password);
+        projects.AddRemoteProject(oldCloudId.Id, "old-ws", "/home/octo/workspace", "workspace");
+        projects.AddRemoteProject(winId.Id, "win-ws", @"D:\code\App", "App");
+
+        var oldMachine = JsonSerializer.Deserialize<CloudMachineInfo>(
+            $$"""{"id":"cm_1","name":"Octopus Cloud","deviceId":"{{oldCloudId.Id}}","planId":"free","previewSlug":"abc1234567","state":"running","stage":"ready","online":true,"throttled":false,"agentBusy":false,"imageVersion":"img:1","plan":{"id":"free","name":"Free","cpuMilli":2000,"memoryMb":4096,"diskGb":20,"trafficGb":100,"idleMinutes":30,"publicPreview":false,"pool":"free","priceCents":0,"currency":"USD","period":"month","maxMachines":1,"available":true},"usage":{"period":"2026-11","rxBytes":0,"txBytes":0,"totalTrafficBytes":0,"trafficLimitBytes":107374182400,"cpuSeconds":0,"diskPeakBytes":0,"diskLimitBytes":21474836480,"updatedAt":"2026-11-27T00:00:00Z"},"createdAt":"2026-11-27T00:00:00Z","updatedAt":"2026-11-27T00:00:00Z"}""",
+            WebJson)!;
+        cloud.AcceptSnapshot(enabled: true, oldMachine);
+        Dispatcher.UIThread.RunJobs();
+        Assert.NotNull(runtime.Hosts.Find(oldCloudId.Id));
+
+        // After reset, the machine reports a fresh DeviceId: the old Cloud peer & its projects must be cleaned up,
+        // while the normal paired PC ("Win") stays untouched.
+        var newMachine = oldMachine with { DeviceId = newCloudId.Id };
+        cloud.AcceptSnapshot(enabled: true, newMachine);
+
+        var deadline = Environment.TickCount64 + 5000;
+        while ((runtime.Hosts.Find(oldCloudId.Id) is not null || projects.Projects.Any(p => p.RemoteHost == oldCloudId.Id))
+               && Environment.TickCount64 < deadline)
+        {
+            Dispatcher.UIThread.RunJobs();
+            await Task.Delay(10);
+        }
+
+        Assert.Null(runtime.Hosts.Find(oldCloudId.Id));
+        Assert.DoesNotContain(projects.Projects, p => p.RemoteHost == oldCloudId.Id);
+        Assert.NotNull(runtime.Hosts.Find(winId.Id));
+        Assert.Contains(projects.Projects, p => p.RemoteHost == winId.Id);
+        Assert.DoesNotContain(switcher.RemoteDevices, d => d.TargetId == oldCloudId.Id);
+        Assert.Contains(switcher.RemoteDevices, d => d.TargetId == newCloudId.Id && d.IsCloud);
+        Assert.Contains(switcher.RemoteDevices, d => d.TargetId == winId.Id && d.IsPaired);
+    }
+
     private static async Task WriteJsonAsync(HttpListenerResponse response, string json)
     {
         var bytes = Encoding.UTF8.GetBytes(json);

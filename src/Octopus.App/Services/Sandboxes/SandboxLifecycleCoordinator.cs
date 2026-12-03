@@ -99,7 +99,7 @@ public sealed class SandboxLifecycleCoordinator : IDisposable
                 continue;
             }
 
-            foreach (var workspace in project.Workspaces.ToList())
+            foreach (var workspace in project.Workspaces.Where(w => !w.IsOnOtherDevice()).ToList())
             {
                 var binding = workspace.Sandbox;
                 if (binding is null || binding.State != SandboxInstanceState.Running || string.IsNullOrWhiteSpace(binding.InstanceId))

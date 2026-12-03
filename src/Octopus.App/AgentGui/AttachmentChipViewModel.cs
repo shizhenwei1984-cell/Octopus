@@ -129,9 +129,10 @@ public sealed class AttachmentChipViewModel : ObservableObject
         "folder" => LucideIconKind.Folder,
         "session" => LucideIconKind.MessageSquare,
         "agent" => LucideIconKind.Bot,
+        Octopus.Core.Agents.CollabMentionKinds.DeviceAgent => LucideIconKind.Monitor,
         _ => LucideIconKind.FileText,
     };
-    public bool IsCollabMention => Attachment.Kind is "session" or "agent";
+    public bool IsCollabMention => Octopus.Core.Agents.CollabMentionKinds.IsCollab(Attachment.Kind);
     public bool CanRemove { get; }
     public IRelayCommand? RemoveChipCommand { get; }
 

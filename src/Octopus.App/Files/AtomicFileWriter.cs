@@ -7,7 +7,13 @@ namespace Octopus.App.Files;
 /// </summary>
 public static class AtomicFileWriter
 {
-    public static void WriteAllBytes(string path, byte[] bytes)
+    public static void WriteAllBytes(string path, byte[] bytes) => Write(path, stream => stream.Write(bytes));
+
+    /// <summary>
+    /// Replaces the file like <see cref="WriteAllBytes"/>, with <paramref name="write"/> producing the new content straight
+    /// into the temporary file, so a large document never has to exist in memory as one string or byte array first.
+    /// </summary>
+    public static void Write(string path, Action<Stream> write)
     {
         var target = path;
         try
@@ -24,7 +30,7 @@ public static class AtomicFileWriter
         {
             using (var stream = new FileStream(temp, FileMode.CreateNew, FileAccess.Write, FileShare.None))
             {
-                stream.Write(bytes);
+                write(stream);
                 stream.Flush(flushToDisk: true);
             }
             KeepPermissions(target, temp);

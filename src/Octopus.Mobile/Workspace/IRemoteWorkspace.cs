@@ -109,6 +109,9 @@ public partial interface IRemoteWorkspace
     /// <summary>Reads the computers again (the account's, when signed in) and connects to the paired ones that are there. Cheap enough to call whenever the list is looked at.</summary>
     Task RefreshAsync();
 
+    /// <summary>Refreshes the agents installed on <paramref name="host"/>; when <paramref name="rescan"/> is true, asks the host to re-scan first.</summary>
+    Task RefreshAgentsAsync(RemoteHost host, bool rescan = true, CancellationToken cancellationToken = default) => Task.CompletedTask;
+
     /// <summary>True while background-to-foreground connection probe and snapshot recovery is in progress.</summary>
     bool IsResuming => false;
 

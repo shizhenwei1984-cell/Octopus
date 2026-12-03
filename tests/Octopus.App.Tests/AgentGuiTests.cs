@@ -2524,6 +2524,113 @@ public class AgentGuiTests
     }
 
     [AvaloniaFact]
+    public async Task OpenCode_task_subagent_completes_from_traitless_frame_and_child_session_events_route_to_steps()
+    {
+        var tempDir = Directory.CreateTempSubdirectory("octopus-oc-sub-").FullName;
+        var parentSessionId = "ses_parent_1";
+        var childSessionId = "ses_child_1";
+
+        var fakeFactory = AppHost.Get<FakeAcpSessionFactory>();
+        var settings = AppHost.Get<ISettingsStore>();
+        settings.Update(s => s.Agents.DefaultSurface = AgentSurface.Gui);
+
+        var projects = AppHost.Get<IProjectService>();
+        var project = projects.AddProject(tempDir, "oc-subagents");
+        var opener = AppHost.Get<IItemOpener>();
+        var registry = AppHost.Get<ITabContentRegistry>();
+        var ocDialect = new AcpDialectRegistry().Resolve("opencode");
+
+        var releasePrompt = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var framesEmitted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        fakeFactory.ConfigureNext = session =>
+        {
+            session.SessionId = parentSessionId;
+            session.PromptHandler = async (s, _, _, ct) =>
+            {
+                AcpToolCallEvent Frame(string json, string? sessionId = null)
+                {
+                    using var doc = JsonDocument.Parse(json);
+                    return new AcpToolCallEvent(AcpProtocolParser.ParseToolCallUpdate(doc.RootElement, ocDialect)) { SessionId = sessionId };
+                }
+
+                // Real OpenCode 1.19 frame sequence: pending with empty rawInput, then in_progress.
+                s.Emit(Frame("""{ "toolCallId": "task-1", "title": "task", "kind": "think", "status": "pending", "rawInput": {} }"""));
+                s.Emit(Frame("""{ "toolCallId": "task-1", "title": "task", "kind": "think", "status": "in_progress", "rawInput": { "subagent_type": "explore", "description": "list files probe", "prompt": "List files" } }"""));
+
+                // The subagent's own activity streams on its child session: a bash tool call, then text
+                // (ordered this way because the child binding only exists once the first frame is seen).
+                s.Emit(Frame("""{ "toolCallId": "child-bash-1", "title": "ls -la", "kind": "execute", "status": "completed", "rawInput": { "command": "ls -la" } }""", childSessionId));
+                s.Emit(new AcpTextDeltaEvent("assistant", "child secret reasoning", "m-child") { SessionId = childSessionId });
+
+                // Completion frame: title replaced by the description, no rawInput — traits all gone.
+                s.Emit(Frame($$"""
+                    {
+                      "toolCallId": "task-1",
+                      "title": "list files probe",
+                      "status": "completed",
+                      "rawOutput": {
+                        "output": "3 files\n\nto continue: task(task_id=\"{{childSessionId}}\", prompt=\"...\")",
+                        "metadata": { "sessionId": "{{childSessionId}}", "taskId": "{{childSessionId}}", "agent": "explore" }
+                      },
+                      "content": [{ "type": "content", "content": { "type": "text", "text": "3 files" } }]
+                    }
+                    """));
+                s.Emit(new AcpTextDeltaEvent("assistant", "parent summary", "m-parent"));
+
+                framesEmitted.TrySetResult();
+                await releasePrompt.Task.WaitAsync(ct);
+                return new AcpPromptResult { StopReason = "end_turn" };
+            };
+        };
+
+        var item = opener.OpenAgent("opencode")!;
+        var view = Assert.IsType<AgentGuiTabView>(registry.GetOrCreate(project, item));
+        var vm = Assert.IsType<AgentGuiTabViewModel>(view.DataContext);
+        var window = new Window { Width = 1100, Height = 760, Content = view };
+        window.Show();
+        try
+        {
+            await WaitUntilAsync(() => vm.State == AgentGuiState.Ready);
+            vm.InputText = "probe";
+            var sendTask = vm.SendPromptAsync();
+            await framesEmitted.Task;
+            await WaitUntilAsync(() => vm.Subagents.Count == 1 && vm.Subagents[0].IsDone);
+
+            var sub = vm.Subagents[0];
+            // The traitless completion frame still reached the card by toolCallId.
+            Assert.True(sub.IsDone);
+            Assert.Equal("explore", sub.AgentType);
+            Assert.Contains("3 files", sub.Summary ?? "");
+
+            // The child session's bash call became a step of the subagent, never a parent timeline tool.
+            Assert.True(sub.Steps.Count >= 1);
+            Assert.Contains(sub.Steps, st => st.ToolCallId == "child-bash-1");
+            var parentTools = vm.Timeline.OfType<AssistantTurnItem>().SelectMany(t => t.ToolCalls).ToList();
+            Assert.DoesNotContain(parentTools, t => t.ToolCallId == "child-bash-1");
+
+            // Child session text never leaked into the parent stream; the parent's own text did.
+            await WaitUntilAsync(() => vm.Timeline.OfType<AssistantTurnItem>().Any(t => t.MarkdownText.Contains("parent summary")));
+            var parentText = string.Join("\n", vm.Timeline.OfType<AssistantTurnItem>().Select(t => t.MarkdownText));
+            Assert.DoesNotContain("child secret reasoning", parentText);
+            Assert.Contains("parent summary", parentText);
+
+            releasePrompt.TrySetResult();
+            await sendTask;
+        }
+        finally
+        {
+            fakeFactory.ConfigureNext = null;
+            releasePrompt.TrySetResult();
+            await vm.CloseAsync();
+            vm.Dispose();
+            window.Close();
+            Avalonia.Threading.Dispatcher.UIThread.RunJobs();
+            try { Directory.Delete(tempDir, true); } catch (IOException) { }
+        }
+    }
+
+    [AvaloniaFact]
     public async Task Performance_optimizations_strip_base64_bound_tool_outputs_freeze_markdown_and_lazy_mount_collapse()
     {
         // 1. UserTurnItem strips Base64Data from sent image attachments so payloads are not pinned in history.
@@ -4046,6 +4153,181 @@ public class AgentGuiTests
         }
         finally
         {
+            window.Close();
+            vm.Dispose();
+            await tabs.ReleaseAsync(item.Id);
+            try { Directory.Delete(dir, true); } catch (IOException) { }
+        }
+    }
+
+    [AvaloniaFact]
+    public async Task Codex_gui_resume_without_replay_hydrates_timeline_from_local_rollout_transcript()
+    {
+        var projects = AppHost.Get<IProjectService>();
+        var opener = AppHost.Get<IItemOpener>();
+        var tabs = AppHost.Get<ITabContentRegistry>();
+        var fakeFactory = AppHost.Get<FakeAcpSessionFactory>();
+        var installer = AppHost.Get<AcpAdapterInstaller>();
+
+        var binDir = Path.Combine(installer.AdapterRoot("codex"), "npm", "node_modules", ".bin");
+        Directory.CreateDirectory(binDir);
+        var binPath = Path.Combine(binDir, OperatingSystem.IsWindows() ? "codex-acp.cmd" : "codex-acp");
+        if (!File.Exists(binPath)) File.WriteAllText(binPath, "#!/bin/sh\n");
+
+        var dir = Directory.CreateTempSubdirectory("octopus-codex-hydrate-").FullName;
+        var codexHome = Directory.CreateTempSubdirectory("octopus-codex-home-").FullName;
+        const string sessionId = "01a23606-c036-7412-9d6f-97ee67adafa0";
+        var rolloutDir = Path.Combine(codexHome, "sessions", "2026", "12", "02");
+        Directory.CreateDirectory(rolloutDir);
+        var escapedDir = dir.Replace("\\", "\\\\");
+        File.WriteAllText(
+            Path.Combine(rolloutDir, $"rollout-2026-12-02T17-00-00-{sessionId}.jsonl"),
+            $$$"""
+            {"timestamp":"2026-12-02T17:00:00Z","type":"session_meta","payload":{"id":"{{{sessionId}}}","cwd":"{{{escapedDir}}}"}}
+            {"timestamp":"2026-12-02T17:00:01Z","type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"加一个排班日志的功能"}]}}
+            {"timestamp":"2026-12-02T17:00:02Z","type":"response_item","payload":{"type":"message","role":"assistant","content":[{"type":"output_text","text":"好的，我先检查当前排班模块结构。"}]}}
+            """);
+
+        var proj = projects.AddProject(dir, "crew");
+        fakeFactory.ConfigureNext = session =>
+        {
+            session.SessionId = sessionId;
+            session.StartAsyncHandler = (_, resumeId, _) => Task.FromResult(new AcpSessionStartResult
+            {
+                Kind = "resume",
+                SessionId = resumeId ?? sessionId,
+            });
+        };
+
+        var item = opener.OpenAgent(
+            "codex",
+            new AgentLaunchOptions
+            {
+                Surface = AgentSurface.Gui,
+                SessionId = sessionId,
+                Env = new Dictionary<string, string>(StringComparer.Ordinal) { ["CODEX_HOME"] = codexHome },
+            })!;
+        var view = Assert.IsType<AgentGuiTabView>(tabs.GetOrCreate(proj, item));
+        var vm = Assert.IsType<AgentGuiTabViewModel>(view.DataContext);
+        var window = new Window { Width = 1000, Height = 700, Content = view };
+        window.Show();
+        try
+        {
+            await WaitUntilAsync(() => vm.State == AgentGuiState.Ready && vm.Timeline.Count == 2);
+            Assert.False(vm.ShowEmptyState);
+            var user = Assert.IsType<UserTurnItem>(vm.Timeline[0]);
+            Assert.Equal("加一个排班日志的功能", user.PromptText);
+            var assistant = Assert.IsType<AssistantTurnItem>(vm.Timeline[1]);
+            Assert.Contains("排班模块结构", assistant.MarkdownText);
+        }
+        finally
+        {
+            fakeFactory.ConfigureNext = null;
+            window.Close();
+            vm.Dispose();
+            await tabs.ReleaseAsync(item.Id);
+            try { Directory.Delete(dir, true); } catch (IOException) { }
+            try { Directory.Delete(codexHome, true); } catch (IOException) { }
+        }
+    }
+
+    [AvaloniaFact]
+    public async Task Codex_gui_session_load_busy_error_preserves_acp_session_id_and_shows_error()
+    {
+        var projects = AppHost.Get<IProjectService>();
+        var opener = AppHost.Get<IItemOpener>();
+        var tabs = AppHost.Get<ITabContentRegistry>();
+        var fakeFactory = AppHost.Get<FakeAcpSessionFactory>();
+        var installer = AppHost.Get<AcpAdapterInstaller>();
+
+        var binDir = Path.Combine(installer.AdapterRoot("codex"), "npm", "node_modules", ".bin");
+        Directory.CreateDirectory(binDir);
+        var binPath = Path.Combine(binDir, OperatingSystem.IsWindows() ? "codex-acp.cmd" : "codex-acp");
+        if (!File.Exists(binPath)) File.WriteAllText(binPath, "#!/bin/sh\n");
+
+        var dir = Directory.CreateTempSubdirectory("octopus-codex-busy-").FullName;
+        const string sessionId = "01a23606-c036-7412-9d6f-97ee67adafa1";
+        var proj = projects.AddProject(dir, "crew");
+
+        fakeFactory.ConfigureNext = session =>
+        {
+            session.StartAsyncHandler = (_, _, _) =>
+                Task.FromException<AcpSessionStartResult>(new AcpRpcException(-32600, "This Codex session is in use by another Codex client."));
+        };
+
+        var item = opener.OpenAgent(
+            "codex",
+            new AgentLaunchOptions
+            {
+                Surface = AgentSurface.Gui,
+                SessionId = sessionId,
+            })!;
+        item.AcpSessionId = sessionId;
+        var view = Assert.IsType<AgentGuiTabView>(tabs.GetOrCreate(proj, item));
+        var vm = Assert.IsType<AgentGuiTabViewModel>(view.DataContext);
+        var window = new Window { Width = 1000, Height = 700, Content = view };
+        window.Show();
+        try
+        {
+            await WaitUntilAsync(() => vm.State == AgentGuiState.Error);
+            Assert.Equal(sessionId, item.AcpSessionId);
+            Assert.True(vm.HasErrorBanner);
+            Assert.Contains("in use by another Codex client", vm.ErrorBanner);
+            Assert.False(vm.ShowEmptyState);
+        }
+        finally
+        {
+            fakeFactory.ConfigureNext = null;
+            window.Close();
+            vm.Dispose();
+            await tabs.ReleaseAsync(item.Id);
+            try { Directory.Delete(dir, true); } catch (IOException) { }
+        }
+    }
+
+    [AvaloniaFact]
+    public async Task Replay_reset_discards_pre_retry_events_and_avoids_duplicate_turns()
+    {
+        var projects = AppHost.Get<IProjectService>();
+        var opener = AppHost.Get<IItemOpener>();
+        var tabs = AppHost.Get<ITabContentRegistry>();
+        var fakeFactory = AppHost.Get<FakeAcpSessionFactory>();
+
+        var dir = Directory.CreateTempSubdirectory("octopus-replay-reset-").FullName;
+        var proj = projects.AddProject(dir, "ReplayReset");
+        const string sessionId = "grok-sess-1";
+
+        fakeFactory.ConfigureNext = session =>
+        {
+            session.SessionId = sessionId;
+            session.StartHandler = (s, _) =>
+            {
+                // First attempt streams history then resets before retry (e.g. Grok pre-auth replay).
+                s.Emit(new AcpReplayResetEvent { IsReplay = true, SessionId = sessionId });
+                s.Emit(new AcpUserMessageEvent("您好", "u1") { IsReplay = true, SessionId = sessionId });
+                s.Emit(new AcpTextDeltaEvent("assistant", "您好！", "a1") { IsReplay = true, SessionId = sessionId });
+                // Retry resets buffer and replays cleanly once.
+                s.Emit(new AcpReplayResetEvent { IsReplay = true, SessionId = sessionId });
+                s.Emit(new AcpUserMessageEvent("您好", "u1") { IsReplay = true, SessionId = sessionId });
+                s.Emit(new AcpTextDeltaEvent("assistant", "您好！", "a1") { IsReplay = true, SessionId = sessionId });
+            };
+        };
+
+        var item = opener.OpenAgent("opencode", new AgentLaunchOptions { Surface = AgentSurface.Gui, SessionId = sessionId })!;
+        var view = Assert.IsType<AgentGuiTabView>(tabs.GetOrCreate(proj, item));
+        var vm = Assert.IsType<AgentGuiTabViewModel>(view.DataContext);
+        var window = new Window { Width = 1000, Height = 700, Content = view };
+        window.Show();
+        try
+        {
+            await WaitUntilAsync(() => vm.State == AgentGuiState.Ready);
+            Assert.Equal(2, vm.Timeline.Count);
+            Assert.Equal("您好", Assert.IsType<UserTurnItem>(vm.Timeline[0]).PromptText);
+            Assert.Equal("您好！", Assert.IsType<AssistantTurnItem>(vm.Timeline[1]).MarkdownText);
+        }
+        finally
+        {
+            fakeFactory.ConfigureNext = null;
             window.Close();
             vm.Dispose();
             await tabs.ReleaseAsync(item.Id);

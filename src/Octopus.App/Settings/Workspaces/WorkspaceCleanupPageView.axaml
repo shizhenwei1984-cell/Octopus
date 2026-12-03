@@ -191,19 +191,19 @@
                             <arc:Button x:Name="AdvancedToggleButton"
                                         Variant="Ghost"
                                         HorizontalAlignment="Stretch"
-                                        HorizontalContentAlignment="Left"
+                                        HorizontalContentAlignment="Stretch"
                                         Padding="14,10"
                                         Command="{Binding ToggleAdvancedCommand}">
-                                <StackPanel Orientation="Horizontal" Spacing="6">
-                                    <Panel VerticalAlignment="Center" Width="14">
-                                        <lucide:LucideIcon Kind="ChevronDown" Size="14" IsVisible="{Binding IsAdvancedExpanded}"
-                                                           Foreground="{arc:ArcDesignTokenResource TextSecondary}" />
-                                        <lucide:LucideIcon Kind="ChevronRight" Size="14" IsVisible="{Binding !IsAdvancedExpanded}"
-                                                           Foreground="{arc:ArcDesignTokenResource TextSecondary}" />
-                                    </Panel>
-                                    <TextBlock Classes="name" Text="{l:AppLangResource WorkspaceCleanupAdvancedTitle}" VerticalAlignment="Center" />
-                                    <settings:SettingHelpTip Tip="{l:AppLangResource WorkspaceCleanupAdvancedHint}" />
-                                </StackPanel>
+                                <Grid ColumnDefinitions="Auto,Auto,*,Auto" ColumnSpacing="6">
+                                    <TextBlock Grid.Column="0" Classes="name" Text="{l:AppLangResource WorkspaceCleanupAdvancedTitle}" VerticalAlignment="Center" />
+                                    <settings:SettingHelpTip Grid.Column="1" Tip="{l:AppLangResource WorkspaceCleanupAdvancedHint}" />
+                                    <lucide:LucideIcon Grid.Column="3"
+                                                       Classes="disclosure-chevron"
+                                                       Classes.expanded="{Binding IsAdvancedExpanded}"
+                                                       Kind="ChevronDown" Size="14"
+                                                       Foreground="{arc:ArcDesignTokenResource TextSecondary}"
+                                                       VerticalAlignment="Center" />
+                                </Grid>
                             </arc:Button>
 
                             <StackPanel IsVisible="{Binding IsAdvancedExpanded}"

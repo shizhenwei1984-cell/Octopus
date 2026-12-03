@@ -140,6 +140,8 @@ public sealed class WorkspaceConvergenceService(
         foreach (var ws in project.Workspaces)
         {
             cancellationToken.ThrowIfCancellationRequested();
+            // Its git is on another computer; reviewing it here comes with fetching results back (design/27 P3).
+            if (ws.IsOnOtherDevice()) continue;
 
             var baseRef = string.IsNullOrWhiteSpace(baseRefOverride)
                 ? (string.IsNullOrWhiteSpace(ws.BaseRef) ? defaultBase : ws.BaseRef!)

@@ -371,7 +371,65 @@ public interface IGitService
         IReadOnlyList<string> paths,
         CancellationToken cancellationToken = default) =>
         Task.FromResult(new GitCommandResult(false, "Selective file checkout is not supported on this git backend."));
+
+    // Moving a repository between computers (design/27-跨设备分支工作区与设备智能体.md §6.2).
+
+    /// <summary>Clones <paramref name="url"/> into <paramref name="targetDirectory"/> (which must not exist), with this computer's credentials.</summary>
+    Task<GitCommandResult> CloneAsync(string url, string targetDirectory, CancellationToken cancellationToken = default) =>
+        Task.FromResult(new GitCommandResult(false, "Cloning is not supported on this git backend."));
+
+    /// <summary>Every branch and tag with the commit it points at (<c>refs/heads/main</c> → sha).</summary>
+    Task<IReadOnlyList<GitRefTip>> GetRefTipsAsync(string repositoryRoot, CancellationToken cancellationToken = default) =>
+        Task.FromResult<IReadOnlyList<GitRefTip>>([]);
+
+    /// <summary>Whether the repository has the commit <paramref name="sha"/>.</summary>
+    Task<bool> HasCommitAsync(string repositoryRoot, string sha, CancellationToken cancellationToken = default) =>
+        Task.FromResult(false);
+
+    /// <summary>
+    /// Writes a bundle of <paramref name="refs"/> (branches, tags, or <c>--all</c>) without the history reachable from
+    /// <paramref name="exclude"/> commits; succeeds with nothing written when there is nothing new to send.
+    /// </summary>
+    Task<GitBundleResult> CreateBundleAsync(string repositoryRoot, string bundlePath, IReadOnlyList<string> refs, IReadOnlyList<string> exclude, CancellationToken cancellationToken = default) =>
+        Task.FromResult(new GitBundleResult(false, false, "Bundles are not supported on this git backend."));
+
+    /// <summary>Checks a bundle, then fetches its branches into <c>refs/octopus/incoming/*</c> and its tags.</summary>
+    Task<GitCommandResult> FetchBundleAsync(string repositoryRoot, string bundlePath, CancellationToken cancellationToken = default) =>
+        Task.FromResult(new GitCommandResult(false, "Bundles are not supported on this git backend."));
+
+    /// <summary>
+    /// <c>git merge --squash</c>: the branch's changes staged on the current branch, not committed (leaves
+    /// <c>SQUASH_MSG</c>; conflicts stay for the person, undone with <see cref="SquashMergeAbortAsync"/>).
+    /// </summary>
+    Task<GitCommandResult> SquashMergeAsync(string repositoryRoot, string branchName, CancellationToken cancellationToken = default) =>
+        Task.FromResult(new GitCommandResult(false, "Squash merge is not supported on this git backend."));
+
+    /// <summary>The short summary of <c>git diff --shortstat from..to</c> ("3 files changed, 10 insertions(+)"); null when it fails.</summary>
+    Task<string?> GetDiffStatAsync(string repositoryRoot, string from, string to, CancellationToken cancellationToken = default) =>
+        Task.FromResult<string?>(null);
+
+    /// <summary>Points the ref <paramref name="name"/> (full, under <c>refs/</c>) at <paramref name="sha"/>.</summary>
+    Task<GitCommandResult> UpdateRefAsync(string repositoryRoot, string name, string sha, CancellationToken cancellationToken = default) =>
+        Task.FromResult(new GitCommandResult(false, "Refs are not supported on this git backend."));
+
+    /// <summary>Deletes the ref <paramref name="name"/> (full, under <c>refs/</c>).</summary>
+    Task<GitCommandResult> DeleteRefAsync(string repositoryRoot, string name, CancellationToken cancellationToken = default) =>
+        Task.FromResult(new GitCommandResult(false, "Refs are not supported on this git backend."));
+
+    /// <summary>Checks a bundle, then fetches its <paramref name="sourceRef"/> (e.g. <c>HEAD</c>) into <paramref name="targetRef"/> (forced).</summary>
+    Task<GitCommandResult> FetchBundleRefAsync(string repositoryRoot, string bundlePath, string sourceRef, string targetRef, CancellationToken cancellationToken = default) =>
+        Task.FromResult(new GitCommandResult(false, "Bundles are not supported on this git backend."));
+
+    /// <summary>Points the remote <paramref name="remote"/> at <paramref name="url"/>, adding it when missing.</summary>
+    Task<GitCommandResult> SetRemoteUrlAsync(string repositoryRoot, string remote, string url, CancellationToken cancellationToken = default) =>
+        Task.FromResult(new GitCommandResult(false, "Remotes are not supported on this git backend."));
 }
+
+/// <summary>A branch or tag (<see cref="Name"/> is the full ref) and its commit.</summary>
+public sealed record GitRefTip(string Name, string Sha);
+
+/// <summary>A bundle written (<see cref="Written"/>), or nothing to send (<see cref="Succeeded"/> without it).</summary>
+public sealed record GitBundleResult(bool Succeeded, bool Written, string? Error = null);
 
 public sealed record GitBranchDiffFile(
     string Path,

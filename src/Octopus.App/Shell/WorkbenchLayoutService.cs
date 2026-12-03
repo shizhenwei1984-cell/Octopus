@@ -122,7 +122,8 @@ public sealed class WorkbenchLayoutService
                 s.Layout.Preset = WorkbenchLayoutPresets.Classic;
                 s.Layout.ShowActivityBar = true;
                 s.Layout.SidebarMode = SidebarLayoutModes.Classic;
-                s.Layout.ShowStatusBar = true;
+                s.Layout.ShowStatusBar = false;
+                s.Layout.StatusBarDefaultMigrated = true;
                 s.Sidebar.IsCollapsed = false;
             });
             Changed?.Invoke(this, EventArgs.Empty);
@@ -136,7 +137,8 @@ public sealed class WorkbenchLayoutService
                 s.Layout.Preset = WorkbenchLayoutPresets.Codex;
                 s.Layout.ShowActivityBar = false;
                 s.Layout.SidebarMode = SidebarLayoutModes.CodexTree;
-                s.Layout.ShowStatusBar = true;
+                s.Layout.ShowStatusBar = false;
+                s.Layout.StatusBarDefaultMigrated = true;
                 s.Sidebar.IsCollapsed = false;
             });
             Changed?.Invoke(this, EventArgs.Empty);
@@ -149,7 +151,8 @@ public sealed class WorkbenchLayoutService
             {
                 s.Layout.Preset = WorkbenchLayoutPresets.Focus;
                 s.Layout.ShowActivityBar = false;
-                s.Layout.ShowStatusBar = true;
+                s.Layout.ShowStatusBar = false;
+                s.Layout.StatusBarDefaultMigrated = true;
                 s.Sidebar.IsCollapsed = true;
                 s.RightPanel.IsOpen = false;
             });
@@ -166,6 +169,7 @@ public sealed class WorkbenchLayoutService
                 s.Layout.ShowActivityBar = c.ShowActivityBar;
                 s.Layout.SidebarMode = string.IsNullOrWhiteSpace(c.SidebarMode) ? SidebarLayoutModes.Classic : c.SidebarMode;
                 s.Layout.ShowStatusBar = c.ShowStatusBar;
+                s.Layout.StatusBarDefaultMigrated = true;
                 s.Sidebar.IsCollapsed = false;
                 s.RightPanel.IsOpen = c.ShowRightPanel;
                 if (c.SidebarSections is { Count: > 0 })
@@ -208,6 +212,7 @@ public sealed class WorkbenchLayoutService
         _settings.Update(s =>
         {
             s.Layout.ShowStatusBar = value;
+            s.Layout.StatusBarDefaultMigrated = true;
             s.Layout.Preset = WorkbenchLayoutPresets.Custom;
         });
         Changed?.Invoke(this, EventArgs.Empty);

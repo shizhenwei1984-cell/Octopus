@@ -114,7 +114,7 @@ public static class WorktreeHealth
         }
 
         var beforeBroken = new HashSet<string>(StringComparer.Ordinal);
-        foreach (var ws in project.Workspaces)
+        foreach (var ws in LocalWorkspaces(project))
         {
             if (Check(ws.Path, repoRoot, comparer) == WorkspacePathIssue.BrokenGitLink)
             {
@@ -135,7 +135,7 @@ public static class WorktreeHealth
             }
         }
 
-        foreach (var ws in project.Workspaces)
+        foreach (var ws in LocalWorkspaces(project))
         {
             AddCandidate(ws.Path);
         }
@@ -163,7 +163,7 @@ public static class WorktreeHealth
             }
         }
 
-        var hasAnyLinkedWorktrees = project.Workspaces.Count > 0
+        var hasAnyLinkedWorktrees = LocalWorkspaces(project).Any()
             || worktrees.Any(w => !w.IsMain && !w.IsBare)
             || candidates.Count > 0;
         if (!hasAnyLinkedWorktrees)
@@ -188,10 +188,14 @@ public static class WorktreeHealth
             RepairError: repairResult.Succeeded ? null : repairResult.Error);
     }
 
+    // A workspace on another computer (design/27) has no folder here to check or repair.
+    private static IEnumerable<ProjectWorkspace> LocalWorkspaces(Project project) =>
+        project.Workspaces.Where(w => !w.IsOnOtherDevice());
+
     private static List<WorktreeRepairIssue> InspectWorkspaceIssues(Project project, string? repoRoot, PathComparer comparer)
     {
         var issues = new List<WorktreeRepairIssue>();
-        foreach (var ws in project.Workspaces)
+        foreach (var ws in LocalWorkspaces(project))
         {
             var issue = Check(ws.Path, repoRoot, comparer);
             if (issue != WorkspacePathIssue.None)

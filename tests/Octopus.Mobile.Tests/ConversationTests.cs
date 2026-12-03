@@ -1549,10 +1549,10 @@ public class ConversationTests
         Phone.Pump();
 
         Assert.True(page.IsOptionSheetOpen);
-        Assert.Equal(2, page.OptionSheetLabels.Count);
+        Assert.Equal(3, page.OptionSheetLabels.Count);
 
         var sheet = page.FindControl<ActionSheet>("OptionSheet")!;
-        sheet.Actions[1].Command!.Execute(null);
+        sheet.Actions[2].Command!.Execute(null);
         Phone.Pump();
 
         Assert.True(page.IsSelectTextSheetOpen);
@@ -1563,5 +1563,36 @@ public class ConversationTests
         var selectPresenter = selectField.GetVisualDescendants().OfType<Avalonia.Controls.Presenters.TextPresenter>().FirstOrDefault();
         Assert.NotNull(selectPresenter);
         Assert.Equal("第一行\n需要局部复制的文本", selectPresenter!.Text);
+    }
+
+    [AvaloniaFact]
+    public void Quoting_a_message_stages_a_card_above_the_composer_and_sends_it_ahead_of_the_prompt()
+    {
+        using var phone = new Phone();
+        var (page, vm, session) = OpenDemoConversation(phone);
+        Assert.True(Phone.Until(() => vm.State == ConversationState.Ready || vm.CanStop));
+        if (vm.CanStop)
+        {
+            vm.CancelCommand.Execute(null);
+            Assert.True(Phone.Until(() => vm.State == ConversationState.Ready));
+        }
+
+        page.ShowMessageActionsPopup("第一行\n第二行");
+        Phone.Pump();
+        page.FindControl<ActionSheet>("OptionSheet")!.Actions[1].Command!.Execute(null);
+        Phone.Pump();
+
+        var card = Assert.Single(vm.Quotes);
+        Assert.Equal("第一行 第二行", card.Preview);
+        Assert.True(vm.HasQuotes);
+        Assert.True(vm.CanSend); // a quote alone is enough to send
+        var strip = page.FindControl<ItemsControl>("QuoteStrip")!;
+        Assert.True(strip.IsVisible);
+        Assert.Equal("", vm.PromptText); // the quote is not typed into the field
+
+        vm.PromptText = "这里需要改";
+        vm.SendCommand.Execute(null);
+        Assert.True(Phone.Until(() => vm.Quotes.Count == 0 && !vm.HasQuotes));
+        Assert.True(Phone.Until(() => phone.Workspace.Conversations[session.Id].Sent.Contains("> 第一行\n> 第二行\n\n这里需要改")));
     }
 }

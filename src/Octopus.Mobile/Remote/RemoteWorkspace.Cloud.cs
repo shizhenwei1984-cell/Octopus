@@ -186,8 +186,12 @@ internal sealed partial class RemoteWorkspace
             }
             if (_cloudMachine is { } m && (string.Equals(m.Id, progress.MachineId, StringComparison.Ordinal) || string.Equals(m.DeviceId, hostId, StringComparison.Ordinal)))
             {
-                _cloudMachine = m with { State = "starting", Stage = progress.Stage };
-                CloudChanged?.Invoke();
+                var updated = m with { State = "starting", Stage = progress.Stage };
+                if (!Equals(_cloudMachine, updated))
+                {
+                    _cloudMachine = updated;
+                    CloudChanged?.Invoke();
+                }
             }
         });
     }
@@ -253,6 +257,7 @@ internal sealed partial class RemoteWorkspace
 
     private Task ApplyCloudStateOnUiAsync(bool enabled, MobileCloudMachine? machine) => UiAsync(() =>
     {
+        var changed = _cloudEnabled != enabled || !Equals(_cloudMachine, machine);
         _cloudEnabled = enabled;
         _cloudMachine = machine;
         if (machine is not null)
@@ -266,7 +271,7 @@ internal sealed partial class RemoteWorkspace
                 state.Host.CloudStage = machine.Stage;
             }
         }
-        CloudChanged?.Invoke();
+        if (changed) CloudChanged?.Invoke();
     });
 
     private static MobileCloudMachine MapCloudMachine(CloudMachineInfo m) => new(

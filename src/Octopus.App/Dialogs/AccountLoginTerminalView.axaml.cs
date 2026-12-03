@@ -149,8 +149,13 @@ public partial class AccountLoginTerminalView : UserControl
         return Terminal.CloseAsync();
     }
 
+    private long _lastUrlScanTick;
+
     private void OnTerminalFrameUpdated(object? sender, EventArgs e)
     {
+        var now = Environment.TickCount64;
+        if (now - _lastUrlScanTick < 250) return;
+        _lastUrlScanTick = now;
         var url = PickAuthUrl(Terminal.ExtractVisibleWebUrls());
         if (!string.IsNullOrEmpty(url))
         {

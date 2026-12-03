@@ -586,17 +586,20 @@
                                 <Border Classes="bot-card" Padding="0">
                                     <StackPanel>
                                         <Button Classes="row" Padding="9,7" Command="{Binding ToggleExpandedCommand}">
-                                            <Grid ColumnDefinitions="Auto,Auto,*,Auto" ColumnSpacing="6">
-                                                <lucide:LucideIcon Grid.Column="0" Kind="{Binding ChevronIcon}" Size="12"
-                                                                   IsVisible="{Binding HasBody}"
-                                                                   Foreground="{arc:ArcDesignTokenResource TextMuted}" VerticalAlignment="Center" />
-                                                <lucide:LucideIcon Grid.Column="1" Kind="{Binding Icon}" Size="12.5"
+                                            <Grid ColumnDefinitions="Auto,*,Auto,Auto" ColumnSpacing="6">
+                                                <lucide:LucideIcon Grid.Column="0" Kind="{Binding Icon}" Size="12.5"
                                                                    Foreground="{arc:ArcDesignTokenResource AccentStrong}" VerticalAlignment="Center" />
-                                                <TextBlock Grid.Column="2" Classes="body" FontSize="11.5" FontWeight="SemiBold"
+                                                <TextBlock Grid.Column="1" Classes="body" FontSize="11.5" FontWeight="SemiBold"
                                                            Text="{Binding Title}" TextTrimming="CharacterEllipsis" VerticalAlignment="Center" />
-                                                <TextBlock Grid.Column="3" Classes="hint" FontSize="10"
+                                                <TextBlock Grid.Column="2" Classes="hint" FontSize="10"
                                                            FontFamily="{arc:ArcDesignTokenResource MonoFontFamily}"
                                                            Text="{Binding StatusLabel}" VerticalAlignment="Center" />
+                                                <lucide:LucideIcon Grid.Column="3"
+                                                                   Classes="disclosure-chevron"
+                                                                   Classes.expanded="{Binding IsExpanded}"
+                                                                   Kind="ChevronDown" Size="12"
+                                                                   IsVisible="{Binding HasBody}"
+                                                                   Foreground="{arc:ArcDesignTokenResource TextMuted}" VerticalAlignment="Center" />
                                             </Grid>
                                         </Button>
                                         <Border IsVisible="{Binding IsExpanded}" Padding="9,0,9,9">

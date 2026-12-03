@@ -284,6 +284,7 @@ public partial class TerminalTabView : UserControl, ITabContent
         _isHostVisible = visible;
         if (!visible)
         {
+            Terminal.SetHostVisible(false);
             if (Model is { } hiddenModel)
             {
                 hiddenModel.Sessions?.Find(hiddenModel.Item.Id)?.SetVisible(false);
@@ -293,6 +294,7 @@ public partial class TerminalTabView : UserControl, ITabContent
         if (this.IsAttachedToVisualTree() && IsVisible)
         {
             EnsureStarted();
+            Terminal.SetHostVisible(true);
             if (Model is { } shownModel)
             {
                 shownModel.Sessions?.Find(shownModel.Item.Id)?.SetVisible(true);

@@ -241,4 +241,76 @@ public class DeviceSwitcherTests
 
         window.Close();
     }
+
+    [AvaloniaFact, FreshApp]
+    public void Removing_remote_host_projects_cleans_projects_appearance_and_falls_back_to_local()
+    {
+        var projects = AppHost.Get<IProjectService>();
+        var local = projects.AddProject(TempDir("fallback-local"), "LocalApp");
+        var remoteA = projects.AddRemoteProject("stale-host-1", "r-a", "/home/octo/workspace", "workspace");
+        var remoteB = projects.AddRemoteProject("stale-host-1", "r-b", "/home/octo/app", "app");
+        projects.SetDeviceAppearance(DeviceKeys.Remote("stale-host-1"), "#10B981", "Cloud", null);
+
+        Assert.Equal(DeviceKeys.Remote("stale-host-1"), projects.ActiveDeviceKey);
+        Assert.NotNull(projects.GetDeviceAppearance(DeviceKeys.Remote("stale-host-1")));
+
+        var removed = projects.RemoveRemoteHostProjects("stale-host-1");
+        Assert.Equal(2, removed);
+        Assert.DoesNotContain(projects.Projects, p => p.Id == remoteA.Id || p.Id == remoteB.Id);
+        Assert.Null(projects.GetDeviceAppearance(DeviceKeys.Remote("stale-host-1")));
+        Assert.Equal(DeviceKeys.Local, projects.ActiveDeviceKey);
+        Assert.Same(local, projects.Current);
+    }
+
+    [AvaloniaFact, FreshApp]
+    public async Task Paired_remote_host_exposes_inline_connect_action_and_relay_subtitle()
+    {
+        var runtime = AppHost.Get<Octopus.App.Remote.RemoteClientRuntime>();
+        var projects = AppHost.Get<IProjectService>();
+        var devices = AppHost.Get<DeviceSwitcherViewModel>();
+
+        using var peerIdentity = Octopus.Remote.Security.DeviceIdentity.Create();
+        runtime.Hosts.Add(
+            peerIdentity.PublicKey,
+            new Octopus.Remote.Security.DeviceDescription("Win", Octopus.Remote.Security.DeviceKind.Desktop),
+            [],
+            Octopus.Remote.Security.PairedVia.Password);
+        projects.AddRemoteProject(peerIdentity.Id, "r-1", @"D:\code\FastGateway", "FastGateway");
+        projects.SetActiveDevice(DeviceKeys.Local);
+        await runtime.DisconnectAsync(peerIdentity.Id);
+        devices.Rebuild();
+
+        var entry = Assert.Single(devices.RemoteDevices, d => d.TargetId == peerIdentity.Id);
+        Assert.True(entry.IsPaired);
+        Assert.False(entry.IsOrphaned);
+        Assert.True(entry.CanConnectInline);
+        Assert.False(entry.CanDisconnectInline);
+        Assert.False(entry.CanRemoveOrphan);
+        Assert.True(entry.ShowCustomizeIcon);
+        Assert.Equal("Win", entry.Name);
+        Assert.Equal(Octopus.App.Localization.AppLangResources.Get(Octopus.App.Localization.AppLangResourceKind.SettingsRemoteHostsViaRelay), entry.Subtitle);
+        Assert.Equal(Octopus.App.Localization.AppLangResources.Get(Octopus.App.Localization.AppLangResourceKind.SettingsRemoteHostsStateOffline), entry.StatusText);
+    }
+
+    [AvaloniaFact, FreshApp]
+    public async Task Orphaned_remote_host_exposes_inline_remove_action_and_cleans_up_projects()
+    {
+        var projects = AppHost.Get<IProjectService>();
+        var devices = AppHost.Get<DeviceSwitcherViewModel>();
+
+        projects.AddProject(TempDir("orphan-local"), "LocalApp");
+        projects.AddRemoteProject("orphan-host-xyz", "r-old", "/srv/old", "OldProject");
+        projects.SetActiveDevice(DeviceKeys.Local);
+        devices.Rebuild();
+
+        var orphan = Assert.Single(devices.RemoteDevices, d => d.TargetId == "orphan-host-xyz");
+        Assert.True(orphan.IsOrphaned);
+        Assert.True(orphan.CanRemoveOrphan);
+        Assert.False(orphan.CanConnectInline);
+        Assert.False(orphan.ShowCustomizeIcon);
+
+        await orphan.RemoveCommand.ExecuteAsync(null);
+        Assert.DoesNotContain(devices.RemoteDevices, d => d.TargetId == "orphan-host-xyz");
+        Assert.DoesNotContain(projects.Projects, p => p.RemoteHost == "orphan-host-xyz");
+    }
 }

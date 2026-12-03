@@ -23,12 +23,10 @@
          On macOS, .NET 10 NativeAOT links with minos 12.0 on modern Xcode (CI macos-latest), running on macOS 13+. -->
     <PropertyGroup Condition="'$(RuntimeIdentifier)' != '' And '$(Configuration)' == 'Release'">
         <PublishAot>true</PublishAot>
-        <OptimizationPreference>Size</OptimizationPreference>
-        <!-- On Windows, OptimizationPreference=Size also turns on dehydration: the runtime's type data (~45 MB here) is
-             stored packed and unpacked into private memory at every start. Left unpacked in the file, Windows maps it
-             read-only and pages in only what is used. Measured on win-x64: 41 MB less private memory, same start time,
-             exe 113 -> 140 MB but only ~2 MB more once zipped. Only measured on Windows, so other systems keep the default. -->
-        <IlcDehydrate Condition="$(RuntimeIdentifier.StartsWith('win'))">false</IlcDehydrate>
+        <OptimizationPreference>Speed</OptimizationPreference>
+        <!-- Disable NativeAOT type-metadata dehydration on all desktop platforms so the OS demand-pages read-only
+             segments instead of unpacking ~45 MB into private dirty RAM on every launch. -->
+        <IlcDehydrate>false</IlcDehydrate>
         <IlcFoldIdenticalMethodBodies>true</IlcFoldIdenticalMethodBodies>
         <!-- Symbols go into a separate file next to the executable (.dSYM, .dbg, .pdb); the packaging leaves them out. -->
         <StripSymbols>true</StripSymbols>
@@ -42,7 +40,7 @@
         <UseSystemResourceKeys>true</UseSystemResourceKeys>
     </PropertyGroup>
     <ItemGroup>
-        <RuntimeHostConfigurationOption Include="System.GC.ConserveMemory" Value="5" />
+        <RuntimeHostConfigurationOption Include="System.GC.ConserveMemory" Value="2" />
     </ItemGroup>
     <ItemGroup Condition="'$(PublishAot)' == 'true'">
         <!-- The SVG library looks up unit converters by reflection (TypeDescriptor); kept whole, so trimming never drops one. -->

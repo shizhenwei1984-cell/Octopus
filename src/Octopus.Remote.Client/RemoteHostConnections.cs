@@ -44,6 +44,11 @@ public class RemoteHostConnections : IDisposable
         public Task<RemoteHostClient>? Connecting;
         public string? Error;
         public IReadOnlyList<AgentMessage> Agents = [];
+        public bool AgentsLoading;
+        public bool AgentsRescanning;
+        public long AgentsRefreshGeneration;
+        public DateTimeOffset AgentsRescannedAt;
+        public Task<IReadOnlyList<AgentMessage>>? AgentsRefreshTask;
         /// <summary>Something shows this host: when the connection drops it is made again.</summary>
         public bool Wanted;
         public bool Retrying;
@@ -164,10 +169,66 @@ public class RemoteHostConnections : IDisposable
         }
     }
 
-    /// <summary>The agents the host offers, as of the last connection.</summary>
+    /// <summary>The agents the host offers, as of the last connection or refresh.</summary>
     public IReadOnlyList<AgentMessage> AgentsOf(string hostId)
     {
         lock (_gate) return _links.GetValueOrDefault(hostId)?.Agents ?? [];
+    }
+
+    /// <summary>True while this host's agent catalog is currently being loaded or re-scanned.</summary>
+    public bool IsRefreshingAgents(string hostId)
+    {
+        lock (_gate) return _links.GetValueOrDefault(hostId) is { Client: not null } link && (link.AgentsLoading || link.AgentsRescanning);
+    }
+
+    /// <summary>
+    /// Reloads the agents offered by a connected host. When <paramref name="rescan"/> is true, asks the host to
+    /// re-scan installed agents (including refreshing its login shell environment) before replying. Concurrent calls
+    /// for the same host are coalesced; <paramref name="minInterval"/> skips redundant rescans within the cooldown.
+    /// </summary>
+    public Task<IReadOnlyList<AgentMessage>> RefreshAgentsAsync(
+        string hostId,
+        bool rescan = true,
+        TimeSpan? minInterval = null,
+        CancellationToken cancellationToken = default)
+    {
+        Task<IReadOnlyList<AgentMessage>> task;
+        TaskCompletionSource<IReadOnlyList<AgentMessage>>? createdTcs = null;
+        RemoteHostClient? targetClient = null;
+        long generation = 0;
+        lock (_gate)
+        {
+            if (!_links.TryGetValue(hostId, out var link) || link.Client is not { } client)
+            {
+                return Task.FromResult<IReadOnlyList<AgentMessage>>([]);
+            }
+            if (link.AgentsRefreshTask is { } active && (!rescan || link.AgentsRescanning))
+            {
+                task = active;
+            }
+            else if (rescan
+                && minInterval is { } interval
+                && link.AgentsRescannedAt != default
+                && DateTimeOffset.UtcNow - link.AgentsRescannedAt < interval)
+            {
+                return Task.FromResult(link.Agents);
+            }
+            else
+            {
+                generation = ++link.AgentsRefreshGeneration;
+                link.AgentsLoading = true;
+                link.AgentsRescanning = rescan;
+                createdTcs = new TaskCompletionSource<IReadOnlyList<AgentMessage>>(TaskCreationOptions.RunContinuationsAsynchronously);
+                task = link.AgentsRefreshTask = createdTcs.Task;
+                targetClient = client;
+            }
+        }
+        if (createdTcs is not null && targetClient is not null)
+        {
+            StateChanged?.Invoke(hostId);
+            _ = RunRefreshAgentsAsync(hostId, targetClient, rescan, generation, createdTcs);
+        }
+        return task.WaitAsync(cancellationToken);
     }
 
     public string HostName(string hostId) => Hosts.Find(hostId)?.Name ?? hostId;
@@ -635,6 +696,8 @@ public class RemoteHostConnections : IDisposable
     // A live client for a host: remembered, listened to, and replaced when it ends.
     private void Adopt(string hostId, Link link, RemoteHostClient client, bool throughRelay = false)
     {
+        long initialGeneration;
+        var initialTcs = new TaskCompletionSource<IReadOnlyList<AgentMessage>>(TaskCreationOptions.RunContinuationsAsynchronously);
         lock (_gate)
         {
             // The person disconnected while it was being made: it is closed rather than kept.
@@ -648,27 +711,130 @@ public class RemoteHostConnections : IDisposable
             link.Connecting = null;
             link.Error = null;
             link.Retrying = false;
+            initialGeneration = ++link.AgentsRefreshGeneration;
+            link.AgentsLoading = true;
+            link.AgentsRescanning = false;
+            link.AgentsRescannedAt = default;
+            link.AgentsRefreshTask = initialTcs.Task;
         }
-        client.WorkspaceChanged += () => WorkspaceChanged?.Invoke(hostId);
+        client.WorkspaceChanged += () =>
+        {
+            _ = ReloadAgentsOnWorkspaceChangedAsync(hostId, client);
+            WorkspaceChanged?.Invoke(hostId);
+        };
         client.ItemChanged += item => ItemChanged?.Invoke(hostId, item);
         LlmProxy?.Attach(hostId, client);
         _ = client.Completion.ContinueWith(_ => OnLost(hostId, client), TaskScheduler.Default);
-        _ = LoadAgentsAsync(hostId, client);
+        _ = RunRefreshAgentsAsync(hostId, client, rescan: false, initialGeneration, initialTcs);
         StateChanged?.Invoke(hostId);
     }
 
-    private async Task LoadAgentsAsync(string hostId, RemoteHostClient client)
+    private static readonly TimeSpan AgentRefreshLimit = TimeSpan.FromSeconds(25);
+
+    private async Task RunRefreshAgentsAsync(
+        string hostId,
+        RemoteHostClient client,
+        bool rescan,
+        long generation,
+        TaskCompletionSource<IReadOnlyList<AgentMessage>> completion)
     {
+        IReadOnlyList<AgentMessage> result = [];
         try
         {
-            var agents = await client.ListAgentsAsync().ConfigureAwait(false);
+            using var limit = new CancellationTokenSource(AgentRefreshLimit);
+            var agents = await client.ListAgentsAsync(rescan, limit.Token).ConfigureAwait(false);
+            result = agents;
             lock (_gate)
             {
-                if (_links.TryGetValue(hostId, out var link) && ReferenceEquals(link.Client, client)) link.Agents = agents;
+                if (_links.TryGetValue(hostId, out var link)
+                    && ReferenceEquals(link.Client, client)
+                    && link.AgentsRefreshGeneration == generation)
+                {
+                    link.Agents = agents;
+                    if (rescan) link.AgentsRescannedAt = DateTimeOffset.UtcNow;
+                }
             }
-            StateChanged?.Invoke(hostId);
         }
-        catch (Exception e) when (e is IOException or RemoteException) { }
+        catch (Exception e) when (e is IOException or RemoteException or OperationCanceledException or ObjectDisposedException)
+        {
+            lock (_gate)
+            {
+                if (_links.TryGetValue(hostId, out var link) && ReferenceEquals(link.Client, client))
+                {
+                    result = link.Agents;
+                }
+            }
+        }
+        finally
+        {
+            var notify = false;
+            lock (_gate)
+            {
+                if (_links.TryGetValue(hostId, out var link)
+                    && ReferenceEquals(link.Client, client)
+                    && link.AgentsRefreshGeneration == generation)
+                {
+                    link.AgentsLoading = false;
+                    link.AgentsRescanning = false;
+                    link.AgentsRefreshTask = null;
+                    notify = true;
+                }
+            }
+            completion.TrySetResult(result);
+            if (notify) StateChanged?.Invoke(hostId);
+        }
+    }
+
+    private async Task ReloadAgentsOnWorkspaceChangedAsync(string hostId, RemoteHostClient client)
+    {
+        long generation;
+        lock (_gate)
+        {
+            if (!_links.TryGetValue(hostId, out var link) || !ReferenceEquals(link.Client, client) || link.AgentsRescanning)
+            {
+                return;
+            }
+            generation = link.AgentsRefreshGeneration;
+        }
+        try
+        {
+            using var limit = new CancellationTokenSource(ConnectLimit);
+            var agents = await client.ListAgentsAsync(rescan: false, limit.Token).ConfigureAwait(false);
+            var changed = false;
+            lock (_gate)
+            {
+                if (_links.TryGetValue(hostId, out var link)
+                    && ReferenceEquals(link.Client, client)
+                    && !link.AgentsRescanning
+                    && link.AgentsRefreshGeneration == generation)
+                {
+                    if (!AgentsEqual(link.Agents, agents))
+                    {
+                        link.Agents = agents;
+                        changed = true;
+                    }
+                }
+            }
+            if (changed) StateChanged?.Invoke(hostId);
+        }
+        catch (Exception e) when (e is IOException or RemoteException or OperationCanceledException or ObjectDisposedException) { }
+    }
+
+    private static bool AgentsEqual(IReadOnlyList<AgentMessage> a, IReadOnlyList<AgentMessage> b)
+    {
+        if (a.Count != b.Count) return false;
+        for (var i = 0; i < a.Count; i++)
+        {
+            if (!string.Equals(a[i].Id, b[i].Id, StringComparison.Ordinal)
+                || !string.Equals(a[i].Name, b[i].Name, StringComparison.Ordinal)
+                || a[i].IsDefault != b[i].IsDefault
+                || a[i].SupportsAcp != b[i].SupportsAcp
+                || !string.Equals(a[i].DefaultSurface, b[i].DefaultSurface, StringComparison.Ordinal))
+            {
+                return false;
+            }
+        }
+        return true;
     }
 
     private void OnLost(string hostId, RemoteHostClient client)
@@ -679,6 +845,10 @@ public class RemoteHostConnections : IDisposable
         {
             if (!_links.TryGetValue(hostId, out link) || !ReferenceEquals(link.Client, client)) return;
             link.Client = null;
+            link.AgentsLoading = false;
+            link.AgentsRescanning = false;
+            link.AgentsRescannedAt = default;
+            link.AgentsRefreshTask = null;
             link.Error = "The connection to the host was lost.";
             retry = link.Wanted && !link.Retrying && !_disposed;
             if (retry) link.Retrying = true;

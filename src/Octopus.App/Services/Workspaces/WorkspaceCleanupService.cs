@@ -500,7 +500,7 @@ public sealed class WorkspaceCleanupService : IWorkspaceCleanupService
         }
 
         var existing = await RunOnUiAsync(() =>
-            project.Workspaces.FirstOrDefault(w => SamePath(w.Path, fullPath))).ConfigureAwait(false);
+            project.Workspaces.FirstOrDefault(w => !w.IsOnOtherDevice() && SamePath(w.Path, fullPath))).ConfigureAwait(false);
         if (existing is not null
             && !string.IsNullOrWhiteSpace(existing.Branch)
             && !string.Equals(existing.Branch, observedBranch, StringComparison.Ordinal))
@@ -897,8 +897,10 @@ public sealed class WorkspaceCleanupService : IWorkspaceCleanupService
 
     private Task<List<(Project Project, List<ProjectWorkspace> Workspaces)>> SnapshotLocalWorkspacesAsync() =>
         RunOnUiAsync(() => _projects.Projects
-            .Where(p => ProjectLocation.IsOnThisComputer(p) && p.Workspaces.Count > 0)
-            .Select(p => (p, p.Workspaces.ToList()))
+            .Where(p => ProjectLocation.IsOnThisComputer(p))
+            // A workspace on another computer is that computer's to clean up (design/27 §5.2).
+            .Select(p => (p, p.Workspaces.Where(w => !w.IsOnOtherDevice()).ToList()))
+            .Where(t => t.Item2.Count > 0)
             .ToList());
 
     private Task<ProjectWorkspace?> FindTrackedWorkspaceAsync(Project project, string workspaceId) =>

@@ -61,6 +61,23 @@ public sealed class ClaudeSessionLocatorTests : IDisposable
         Assert.Null(ClaudeSessionLocator.FindOtherDirectory(_home, null, Project, "missing"));
     }
 
+    [Fact]
+    public void Provider_home_without_dot_claude_json_and_native_dir_are_found_via_data_directory()
+    {
+        var dataDir = Path.Combine(_home, "AppData", "Octopus");
+        var providerHome = Path.Combine(dataDir, "provider-homes", "claude", "p1");
+        Directory.CreateDirectory(providerHome);
+        var nativeDir = Account(".claude");
+
+        // 1. Transcript in provider-homes/claude/p1 (no .claude.json) is found when current is default ~/.claude.
+        Transcript(providerHome, "s-prov");
+        Assert.Equal(providerHome, ClaudeSessionLocator.FindOtherDirectory(_home, null, Project, "s-prov", dataDir));
+
+        // 2. Transcript in default ~/.claude is found when current is provider-homes/claude/p1.
+        Transcript(nativeDir, "s-native");
+        Assert.Equal(nativeDir, ClaudeSessionLocator.FindOtherDirectory(_home, providerHome, Project, "s-native", dataDir));
+    }
+
     [Theory]
     [InlineData("../s1")]
     [InlineData("a/b")]

@@ -84,6 +84,9 @@
                 <arc:Button Margin="0,4,0,0" HorizontalAlignment="Left" Variant="Secondary" Size="Small"
                             IsVisible="{Binding CanOpenOnboarding}"
                             Content="{l:AppLangResource OnboardingOpen}" Command="{Binding OpenOnboardingCommand}" />
+                <arc:Button Margin="0,4,0,0" HorizontalAlignment="Left" Variant="Secondary" Size="Small"
+                            IsVisible="{Binding IsRemoteHostProject}"
+                            Content="{Binding RescanAgentsLabel}" Command="{Binding RescanAgentsCommand}" />
             </StackPanel>
             <TextBlock Classes="hint" Margin="8,3" TextWrapping="Wrap" Text="{l:AppLangResource NoAgentsInSshProject}"
                        IsVisible="{Binding ShowRemoteNote}" />
@@ -176,6 +179,15 @@
                     <TextBlock Grid.Column="1" Classes="body" VerticalAlignment="Center"
                                Foreground="{arc:ArcDesignTokenResource AccentStrong}"
                                Text="{l:AppLangResource WorkspaceNewBranchMenu}" />
+                </Grid>
+            </Button>
+            <Button Classes="row plain" Height="{DynamicResource OctopusLauncherRowHeight}"
+                    IsVisible="{Binding CanRescanAgents}"
+                    Command="{Binding RescanAgentsCommand}"
+                    AutomationProperties.Name="{Binding RescanAgentsLabel}">
+                <Grid ColumnDefinitions="Auto,*" Margin="8,0">
+                    <lucide:LucideIcon Kind="RefreshCw" Size="{DynamicResource OctopusItemIconSize}" Margin="0,0,8,0" />
+                    <TextBlock Grid.Column="1" Classes="body" VerticalAlignment="Center" Text="{Binding RescanAgentsLabel}" />
                 </Grid>
             </Button>
             <Button Classes="row plain" Height="{DynamicResource OctopusLauncherRowHeight}" Command="{Binding OpenProviderSettingsCommand}"

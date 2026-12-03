@@ -93,6 +93,19 @@ public sealed class DialogService(
                 AppLangResources.Get(AppLangResourceKind.Cancel), isDanger);
         });
 
+    public Task<string?> AskChoiceAsync(string title, string description, IReadOnlyList<(string Id, string Label)> choices) =>
+        OnUiAsync(async () =>
+        {
+            if (windows.Window is null || choices.Count == 0) return null;
+            var actions = new List<DialogAction> { new(AppLangResources.Get(AppLangResourceKind.Cancel), null) };
+            for (var i = 0; i < choices.Count; i++)
+            {
+                actions.Add(new DialogAction(choices[i].Label, choices[i].Id, i == choices.Count - 1 ? ButtonVariant.Primary : ButtonVariant.Secondary));
+            }
+            var result = await Dialog.ShowAsync(windows.Window, title, null, description, [.. actions]);
+            return result as string;
+        });
+
     public Task<CloseWindowPromptResult> AskCloseWindowActionAsync() =>
         OnUiAsync(async () =>
         {
@@ -711,6 +724,20 @@ public sealed class DialogService(
         string? defaultAgentName,
         Octopus.App.Services.Workspaces.CreateWorkspaceRequest? initial = null,
         string? initialError = null) =>
+        AskCreateWorkspaceAsync(project, repositoryRoot, branches, worktrees, taskProvider, computePath, homeDirectory, defaultAgentName, [], initial, initialError);
+
+    public Task<Octopus.App.Services.Workspaces.CreateWorkspaceRequest?> AskCreateWorkspaceAsync(
+        Project project,
+        string repositoryRoot,
+        IReadOnlyList<Octopus.Git.GitBranch> branches,
+        IReadOnlyList<Octopus.Git.GitWorktree> worktrees,
+        Octopus.App.Services.Workspaces.IGitHubTaskProvider taskProvider,
+        Func<string, string> computePath,
+        string homeDirectory,
+        string? defaultAgentName,
+        IReadOnlyList<Octopus.App.Services.Workspaces.WorkspaceDeviceChoice> devices,
+        Octopus.App.Services.Workspaces.CreateWorkspaceRequest? initial = null,
+        string? initialError = null) =>
         OnUiAsync(async () =>
         {
             if (windows.Window is null)
@@ -729,7 +756,8 @@ public sealed class DialogService(
                 initial,
                 initialError,
                 pickFolder: () => pickers.PickFolderAsync(),
-                sandboxStore: sandboxStore);
+                sandboxStore: sandboxStore,
+                devices: devices);
             var projectDir = Path.GetDirectoryName(computePath("branch"))
                 ?? WorkspacePaths.ProjectWorkspacesDirectory(project.Name, project.Path, homeDirectory);
             var displayProjectDir = WorkspacePaths.FormatHomePath(projectDir, homeDirectory).TrimEnd('/', '\\') + Path.DirectorySeparatorChar;

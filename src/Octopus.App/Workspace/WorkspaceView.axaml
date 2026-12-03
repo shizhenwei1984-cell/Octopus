@@ -1,6 +1,7 @@
 <UserControl xmlns="https://github.com/avaloniaui"
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
              xmlns:arc="https://github.com/AIDotNet/TKCode.Arc"
+             xmlns:common="using:Octopus.App.Common"
              xmlns:l="using:Octopus.App.Localization"
              xmlns:lucide="https://github.com/AIDotNet/TKCode.Arc/lucide"
              xmlns:grp="using:Octopus.App.Bots.Groups"
@@ -22,10 +23,18 @@
             <Border x:Name="NonDockTopChrome" Grid.Row="0" Height="{DynamicResource OctopusTopRowHeight}"
                     IsVisible="False" IsHitTestVisible="False" />
             <Panel Grid.Row="1" IsVisible="{Binding IsGroupRoomActive}">
-                <grp:BotGroupRoomView DataContext="{Binding GroupRoom}" />
+                <common:DeferredContent IsRealized="{Binding IsGroupRoomActive}">
+                    <DataTemplate x:DataType="vm:WorkspaceViewModel">
+                        <grp:BotGroupRoomView DataContext="{Binding GroupRoom}" />
+                    </DataTemplate>
+                </common:DeferredContent>
             </Panel>
             <Panel Grid.Row="1" IsVisible="{Binding ShowNoProjectEmpty}">
-                <vm:NoProjectView DataContext="{Binding EmptyState}" />
+                <common:DeferredContent IsRealized="{Binding ShowNoProjectEmpty}">
+                    <DataTemplate x:DataType="vm:WorkspaceViewModel">
+                        <vm:NoProjectView DataContext="{Binding EmptyState}" />
+                    </DataTemplate>
+                </common:DeferredContent>
             </Panel>
             <!-- Dedicated Bot empty workspace (independent of Projects) -->
             <StackPanel Grid.Row="1" IsVisible="{Binding ShowNoBotEmpty}" HorizontalAlignment="Center" VerticalAlignment="Center"

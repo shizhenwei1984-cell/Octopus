@@ -53,6 +53,18 @@ public interface IAcpSession : IAsyncDisposable
         Task.FromResult(new AcpSessionListResult());
     Task<AcpSessionStartResult> ForkSessionAsync(string? workingDirectory = null, string? cursorId = null, CancellationToken cancellationToken = default) =>
         throw new NotSupportedException("ACP session/fork is not supported by this session.");
+    /// <summary>
+    /// Forks the saved session <paramref name="sourceSessionId"/> in a short-lived second agent process that starts
+    /// with this session's launch environment changed by <paramref name="environmentOverrides"/> (a null value unsets
+    /// the variable). For an agent that reads the transcript to copy from its own environment while a wrapper
+    /// launcher put the transcript elsewhere, which this process cannot be pointed at once it runs.
+    /// </summary>
+    Task<AcpSessionStartResult> ForkSessionInSeparateProcessAsync(
+        string sourceSessionId,
+        string workingDirectory,
+        IReadOnlyDictionary<string, string?> environmentOverrides,
+        CancellationToken cancellationToken = default) =>
+        throw new NotSupportedException("Forking in a separate process is not supported by this session.");
     Task CloseSessionAsync(CancellationToken cancellationToken = default) =>
         Task.CompletedTask;
     Task DeleteSessionAsync(string sessionId, CancellationToken cancellationToken = default) =>
@@ -333,6 +345,45 @@ public sealed class AcpProcessSession : IAcpSession
     public Task<AcpSessionStartResult> ForkSessionAsync(string? workingDirectory = null, string? cursorId = null, CancellationToken cancellationToken = default) =>
         RequireRuntime().ForkSessionAsync(sessionId: null, workingDirectory: workingDirectory, cursorId: cursorId, cancellationToken: cancellationToken);
 
+    public async Task<AcpSessionStartResult> ForkSessionInSeparateProcessAsync(
+        string sourceSessionId,
+        string workingDirectory,
+        IReadOnlyDictionary<string, string?> environmentOverrides,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(sourceSessionId);
+        var environment = new Dictionary<string, string>(_plan.Environment);
+        var unset = new List<string>(_plan.UnsetEnvironment);
+        foreach (var (name, value) in environmentOverrides)
+        {
+            unset.RemoveAll(u => string.Equals(u, name, StringComparison.Ordinal));
+            if (value is null)
+            {
+                environment.Remove(name);
+                unset.Add(name);
+            }
+            else
+            {
+                environment[name] = value;
+            }
+        }
+
+        // Only the fork runs here: no MCP servers, client tools, or prompts to the user.
+        var callbacks = new AcpSessionCallbacks
+        {
+            PreferredProtocolVersion = _callbacks.PreferredProtocolVersion,
+            EnableFormElicitation = false,
+            EnableUrlElicitation = false,
+            EnableTerminalAuth = false,
+            GetActivePermissionMode = _callbacks.GetActivePermissionMode,
+        };
+        await using var helper = new AcpProcessSession(_plan with { Environment = environment, UnsetEnvironment = unset }, _dialect, callbacks);
+        await helper.StartAsync(workingDirectory, cancellationToken: cancellationToken).ConfigureAwait(false);
+        return await helper.RequireRuntime()
+            .ForkSessionAsync(sessionId: sourceSessionId, workingDirectory: workingDirectory, cancellationToken: cancellationToken)
+            .ConfigureAwait(false);
+    }
+
     public Task CloseSessionAsync(CancellationToken cancellationToken = default) =>
         _runtime?.CloseSessionAsync(cancellationToken: cancellationToken) ?? Task.CompletedTask;
 
@@ -359,7 +410,7 @@ public sealed class AcpProcessSession : IAcpSession
             try { await rt.CancelAsync().ConfigureAwait(false); } catch { }
             try
             {
-                using var closeCts = new CancellationTokenSource(TimeSpan.FromMilliseconds(200));
+                using var closeCts = new CancellationTokenSource(TimeSpan.FromMilliseconds(600));
                 await rt.CloseSessionAsync(cancellationToken: closeCts.Token).ConfigureAwait(false);
             }
             catch { }
@@ -379,14 +430,14 @@ public sealed class AcpProcessSession : IAcpSession
             {
                 if (!proc.HasExited)
                 {
-                    using var graceCts = new CancellationTokenSource(TimeSpan.FromMilliseconds(150));
+                    using var graceCts = new CancellationTokenSource(TimeSpan.FromMilliseconds(400));
                     try { await proc.WaitForExitAsync(graceCts.Token).ConfigureAwait(false); }
                     catch (OperationCanceledException)
                     {
                         try { proc.Kill(entireProcessTree: true); } catch { }
                         try
                         {
-                            using var reapCts = new CancellationTokenSource(TimeSpan.FromMilliseconds(300));
+                            using var reapCts = new CancellationTokenSource(TimeSpan.FromMilliseconds(800));
                             await proc.WaitForExitAsync(reapCts.Token).ConfigureAwait(false);
                         }
                         catch { }

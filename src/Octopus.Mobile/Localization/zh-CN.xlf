@@ -905,6 +905,8 @@
     <unit id="ConversationCopyMessage"><segment><source>Copy message</source><target state="translated">复制整条消息</target></segment></unit>
     <unit id="ConversationSelectText"><segment><source>Select text</source><target state="translated">自由选择文本</target></segment></unit>
     <unit id="ConversationCopyAll"><segment><source>Copy all</source><target state="translated">复制全部</target></segment></unit>
+    <unit id="ConversationQuote"><segment><source>Quote</source><target state="translated">引用</target></segment></unit>
+    <unit id="ConversationRemoveQuote"><segment><source>Remove quote</source><target state="translated">移除引用</target></segment></unit>
     <unit id="ConversationPlusMenu"><segment><source>More</source><target state="translated">更多</target></segment></unit>
     <unit id="ConversationExpandComposer"><segment><source>Expand input</source><target state="translated">全屏输入</target></segment></unit>
     <unit id="ConversationCollapseComposer"><segment><source>Collapse input</source><target state="translated">收起输入</target></segment></unit>

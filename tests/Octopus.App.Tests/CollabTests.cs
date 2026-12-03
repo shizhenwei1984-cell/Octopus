@@ -2699,10 +2699,23 @@ public sealed class CollabTests
         var vm = Assert.IsType<Octopus.App.AgentGui.AgentGuiTabViewModel>(control.DataContext);
         Frames.Pump();
 
-        // Scheme C top Collab Ribbon shows self + direct spawned child with 'wt' badge.
+        // Collaboration nodes populate both CollabRibbonNodes and the unified bottom Activity Tray (excluding self/parent).
         Assert.True(vm.HasCollabTopology);
         Assert.Contains(vm.CollabRibbonNodes, n => n.Kind == "self" && n.Id == claude.Id);
         Assert.Contains(vm.CollabRibbonNodes, n => n.Kind == "child" && n.Id == codexChild.Id && n.Meta == "wt");
+        Assert.True(vm.HasCollabTrayItems);
+        Assert.True(vm.HasActivityTray);
+        Assert.True(vm.IsMultiActivityTray);
+        Assert.DoesNotContain(vm.CollabTrayItems, n => n.Kind == "self");
+        Assert.Contains(vm.CollabTrayItems, n => n.Kind == "child" && n.Id == codexChild.Id && n.Meta == "wt");
+
+        // Child session surfaces a back-to-parent header breadcrumb without needing a top ribbon.
+        var childControl = tabRegistry.GetOrCreate(project, codexChild);
+        var childVm = Assert.IsType<Octopus.App.AgentGui.AgentGuiTabViewModel>(childControl.DataContext);
+        Frames.Pump();
+        Assert.True(childVm.HasCollabParent);
+        Assert.Equal(claude.Id, childVm.CollabParentNode?.Id);
+        Assert.False(childVm.HasCollabTrayItems);
 
         // Unified '@' mention popup finds active peer sessions AND installed agents by Chinese alias ("反重力").
         vm.InputText = "@Peer";

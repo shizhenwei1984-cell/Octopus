@@ -40,6 +40,8 @@ jobs:
   build-test:
     name: build & test (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
+    # The single-process App test run used to stall for hours; fail fast instead of burning runner time.
+    timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
@@ -60,5 +62,18 @@ jobs:
       - name: Build
         run: dotnet build Octopus.slnx -c Release --no-restore
 
+      # Every test project except Octopus.App.Tests, one process each. A failing project does not stop the others.
       - name: Test
-        run: dotnet test Octopus.slnx -c Release --no-build
+        shell: bash
+        run: |
+          failed=0
+          for project in tests/*/*.csproj; do
+            case "$project" in *Octopus.App.Tests*) continue ;; esac
+            dotnet test "$project" -c Release --no-build || failed=1
+          done
+          exit $failed
+
+      # Octopus.App.Tests leaks windows across cases and slows to a crawl in one process, so run it in short chunks.
+      - name: Test (App, chunked)
+        shell: bash
+        run: tools/run-app-tests.sh -c Release --no-build

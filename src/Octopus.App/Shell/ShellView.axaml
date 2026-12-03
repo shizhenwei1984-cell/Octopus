@@ -25,7 +25,7 @@
              x:DataType="vm:ShellViewModel">
     <Grid x:Name="Root" Background="{DynamicResource OctopusThemeWindowBackground}">
         <appearance:ThemeAmbientGridOverlay />
-        <Grid x:Name="ShellFrame" RowDefinitions="*,Auto">
+        <Grid x:Name="ShellFrame" RowDefinitions="*,Auto,Auto">
         <Grid x:Name="Main" Grid.Row="0">
             <Grid.ColumnDefinitions>
                 <ColumnDefinition Width="0" />
@@ -159,7 +159,7 @@
                           DragCompleted="OnSplitterDragCompleted" />
 
             <!-- The workspace reaches the window's top edge: its tab strips are the top row. -->
-            <Grid Grid.Column="2" x:Name="WorkspaceArea" ClipToBounds="False" RowDefinitions="*,Auto">
+            <Grid Grid.Column="2" x:Name="WorkspaceArea" ClipToBounds="False">
                 <Border x:Name="WorkspaceIsland"
                         Classes="chrome-island"
                         Margin="{DynamicResource OctopusThemeWorkspaceIslandMargin}"
@@ -257,39 +257,6 @@
                         <lucide:LucideIcon Kind="Play" Size="{DynamicResource OctopusTopIconSize}" />
                     </arc:Button>
                 </StackPanel>
-
-            <!-- Minimal 24px status bar under the workspace column only (the sidebar runs full height): plugin telemetry on the left, mode/panel/settings controls on the right. -->
-            <Border x:Name="StatusBar" Grid.Row="1" Height="24"
-                    IsVisible="{Binding ShowStatusBar}"
-                    Background="{DynamicResource OctopusThemeStatusBarBackground}"
-                    BorderBrush="{DynamicResource OctopusThemeStatusBarBorder}"
-                    BorderThickness="{DynamicResource OctopusThemeStatusBarBorderThickness}"
-                    Padding="6,0">
-                <Grid ColumnDefinitions="*,Auto" ColumnSpacing="12">
-                    <StackPanel Grid.Column="0" Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
-                        <!-- Left-aligned plugin status bar items (e.g. live session TPS & cache hit rate) -->
-                        <plugins:StatusBarPluginStrip x:Name="LeftStatusBarPluginStrip" Alignment="Left" Margin="4,0,0,0" />
-                    </StackPanel>
-
-                    <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="4" VerticalAlignment="Center">
-                        <!-- Right-aligned plugin status bar items -->
-                        <plugins:StatusBarPluginStrip x:Name="RightStatusBarPluginStrip" Alignment="Right" Margin="0,0,4,0" />
-                        <TextBlock Foreground="{DynamicResource OctopusThemeStatusBarMutedForeground}" Classes="hint" FontSize="11" Text="{Binding StatusModeText}"
-                                   IsVisible="{Binding ShowStatusModeText}"
-                                   Margin="0,0,4,0" VerticalAlignment="Center" />
-                        <Button Classes="status-bar-btn"
-                                IsVisible="{Binding ShowStatusSettingsButton}"
-                                Command="{Binding OpenSettingsPageCommand}"
-                                AutomationProperties.Name="{l:AppLangResource Settings}"
-                                arc:Tooltip.Tip="{l:AppLangResource Settings}" arc:Tooltip.Side="Top">
-                            <StackPanel Orientation="Horizontal" Spacing="4" VerticalAlignment="Center">
-                                <lucide:LucideIcon Kind="Settings" Size="11" VerticalAlignment="Center" />
-                                <TextBlock FontSize="11" Text="{l:AppLangResource Settings}" VerticalAlignment="Center" />
-                            </StackPanel>
-                        </Button>
-                    </StackPanel>
-                </Grid>
-            </Border>
             </Grid>
 
             <GridSplitter x:Name="RightSplitter" Grid.Column="3" Width="{DynamicResource OctopusSplitterWidth}" IsVisible="False"
@@ -369,6 +336,39 @@
             </Grid>
         </Border>
 
+        <!-- Optional full-width 24px status bar (hidden by default; spans full window width when enabled so sidebar and workspace stay flush). -->
+        <Border x:Name="StatusBar" Grid.Row="2" Height="24"
+                IsVisible="{Binding ShowStatusBar}"
+                Background="{DynamicResource OctopusThemeStatusBarBackground}"
+                BorderBrush="{DynamicResource OctopusThemeStatusBarBorder}"
+                BorderThickness="{DynamicResource OctopusThemeStatusBarBorderThickness}"
+                Padding="8,0">
+            <Grid ColumnDefinitions="*,Auto" ColumnSpacing="12">
+                <StackPanel Grid.Column="0" Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
+                    <!-- Left-aligned plugin status bar items (e.g. live session TPS & cache hit rate) -->
+                    <plugins:StatusBarPluginStrip x:Name="LeftStatusBarPluginStrip" Alignment="Left" Margin="2,0,0,0" />
+                </StackPanel>
+
+                <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="4" VerticalAlignment="Center">
+                    <!-- Right-aligned plugin status bar items -->
+                    <plugins:StatusBarPluginStrip x:Name="RightStatusBarPluginStrip" Alignment="Right" Margin="0,0,4,0" />
+                    <TextBlock Foreground="{DynamicResource OctopusThemeStatusBarMutedForeground}" Classes="hint" FontSize="11" Text="{Binding StatusModeText}"
+                               IsVisible="{Binding ShowStatusModeText}"
+                               Margin="0,0,4,0" VerticalAlignment="Center" />
+                    <Button Classes="status-bar-btn"
+                            IsVisible="{Binding ShowStatusSettingsButton}"
+                            Command="{Binding OpenSettingsPageCommand}"
+                            AutomationProperties.Name="{l:AppLangResource Settings}"
+                            arc:Tooltip.Tip="{l:AppLangResource Settings}" arc:Tooltip.Side="Top">
+                        <StackPanel Orientation="Horizontal" Spacing="4" VerticalAlignment="Center">
+                            <lucide:LucideIcon Kind="Settings" Size="11" VerticalAlignment="Center" />
+                            <TextBlock FontSize="11" Text="{l:AppLangResource Settings}" VerticalAlignment="Center" />
+                        </StackPanel>
+                    </Button>
+                </StackPanel>
+            </Grid>
+        </Border>
+
         </Grid>
 
         <!-- Top right corner, always: the right panel switch and caption buttons (the account entry lives in the sidebar's top-left). -->
@@ -406,7 +406,7 @@
         <arc:Popover x:Name="DevicePopover" Placement="Right" Alignment="Start">
             <common:DeferredContent x:Name="DeviceMenuSlot" IsRealized="{Binding #DevicePopover.IsOpen}">
                 <DataTemplate x:DataType="vm:ShellViewModel">
-                    <StackPanel Width="300" Spacing="8">
+                    <StackPanel Width="332" Spacing="8">
                         <account:AccountMenuHeaderView x:Name="AccountMenuHeader" DataContext="{Binding Account}" />
                         <Border Height="1" Background="{arc:ArcDesignTokenResource BorderSubtle}" />
                         <sidebar:DeviceSwitcherView x:Name="DeviceSwitcherMenuView" DataContext="{Binding DeviceSwitcher}" />
@@ -440,13 +440,16 @@
         <Grid x:Name="Overlay" />
 
         <!-- Global Quick Jump / Command Palette overlay (⌘P / ⌘⇧P). -->
-        <Panel IsVisible="{Binding QuickJump.IsOpen}">
-            <vm:QuickJumpOverlay x:Name="QuickJumpModal"
-                                 DataContext="{Binding QuickJump}" />
-        </Panel>
+        <vm:QuickJumpOverlay x:Name="QuickJumpModal"
+                             DataContext="{Binding QuickJump}"
+                             IsVisible="{Binding IsOpen}" />
 
-        <!-- A new version: found, downloading, ready (design/10-自动更新.md §10). Over the settings page too. -->
-        <updates:UpdateCardView x:Name="UpdateCard" DataContext="{Binding UpdateCard}"
-                                HorizontalAlignment="Right" VerticalAlignment="Bottom" Margin="0,0,24,24" />
+        <!-- A new version: found, downloading, ready (design/10-自动更新.md §10). Over the settings page too; built on first offer. -->
+        <common:DeferredContent IsRealized="{Binding UpdateCard.IsOpen}"
+                                HorizontalAlignment="Right" VerticalAlignment="Bottom" Margin="0,0,24,24">
+            <DataTemplate x:DataType="vm:ShellViewModel">
+                <updates:UpdateCardView x:Name="UpdateCard" DataContext="{Binding UpdateCard}" />
+            </DataTemplate>
+        </common:DeferredContent>
     </Grid>
 </UserControl>

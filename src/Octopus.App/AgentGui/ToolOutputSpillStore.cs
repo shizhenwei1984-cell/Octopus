@@ -98,26 +98,47 @@ public sealed class ToolOutputSpillStore : IDisposable
         }
     }
 
+    /// <summary>Asynchronously flushes any queued writes and reads a previously spilled payload off the caller thread.</summary>
+    public static async Task<string?> ReadAllAsync(string? path, CancellationToken cancellationToken = default)
+    {
+        if (string.IsNullOrWhiteSpace(path)) return null;
+        if (PathOwners.TryGetValue(path, out var owner))
+        {
+            await owner.FlushPendingAsync().ConfigureAwait(false);
+        }
+        try
+        {
+            return File.Exists(path) ? await File.ReadAllTextAsync(path, Utf8NoBom, cancellationToken).ConfigureAwait(false) : null;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            return null;
+        }
+    }
+
     /// <summary>Waits until all writes queued before this call have finished hitting disk.</summary>
-    public void FlushPending()
+    public void FlushPending() => FlushPendingAsync().GetAwaiter().GetResult();
+
+    /// <summary>Asynchronously completes once all writes queued before this call have hit disk.</summary>
+    public Task FlushPendingAsync()
     {
         long target;
         lock (_gate)
         {
-            if (_disposed) return;
+            if (_disposed) return Task.CompletedTask;
             target = _enqueuedSeq;
-            if (Volatile.Read(ref _completedSeq) >= target || _writerTask is null) return;
+            if (Volatile.Read(ref _completedSeq) >= target || _writerTask is null) return Task.CompletedTask;
         }
         var wait = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         lock (_gate)
         {
-            if (_disposed || Volatile.Read(ref _completedSeq) >= target) return;
+            if (_disposed || Volatile.Read(ref _completedSeq) >= target) return Task.CompletedTask;
             if (!_ops.Writer.TryWrite(new SpillOp(SpillOpKind.Fence, string.Empty, null, null, target, wait)))
             {
-                return;
+                return Task.CompletedTask;
             }
         }
-        wait.Task.GetAwaiter().GetResult();
+        return wait.Task;
     }
 
     private void EnsureWriterStartedLocked()

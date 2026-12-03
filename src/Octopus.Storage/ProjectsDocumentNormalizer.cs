@@ -24,7 +24,22 @@ internal static class ProjectsDocumentNormalizer
             {
                 workspace.Name ??= "";
                 workspace.Branch ??= "";
+                // A device binding without its host or the host's workspace cannot be reached: the worktree is then
+                // taken for one of this computer, which it is not, so the record goes.
+                if (workspace.Device is { } device && (string.IsNullOrWhiteSpace(device.HostId) || string.IsNullOrWhiteSpace(device.RemoteWorkspaceId)))
+                {
+                    workspace.Device = null;
+                    workspace.Path = "";
+                }
             }
+            project.Workspaces.RemoveAll(w => string.IsNullOrWhiteSpace(w.Path) && workspaceIds.Remove(w.Id));
+            // One binding per host; incomplete ones are dropped.
+            project.DeviceRepos ??= [];
+            var repoHosts = new HashSet<string>(StringComparer.Ordinal);
+            project.DeviceRepos.RemoveAll(b => b is null
+                || string.IsNullOrWhiteSpace(b.HostId)
+                || string.IsNullOrWhiteSpace(b.RemoteProjectId)
+                || !repoHosts.Add(b.HostId));
             foreach (var item in project.Items)
             {
                 if (item.WorkspaceId is not null && !workspaceIds.Contains(item.WorkspaceId))

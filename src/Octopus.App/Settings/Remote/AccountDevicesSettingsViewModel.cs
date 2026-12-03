@@ -467,14 +467,34 @@ public sealed partial class AccountDevicesSettingsViewModel : ObservableObject, 
         var action = PendingCloudConfirm;
         PendingCloudConfirm = null;
         if (CloudMachine is not { } m) return;
+        var previousDeviceId = m.DeviceId;
         if (action == "reset")
         {
             await RunCloudActionAsync(ep => RelayCloudClient.ResetMachineAsync(ep, m.Id));
+            if (CloudErrorText is null && !string.IsNullOrWhiteSpace(previousDeviceId))
+            {
+                await CleanupRetiredCloudHostAsync(previousDeviceId);
+            }
         }
         else if (action == "delete")
         {
             await RunCloudDeleteAsync(m.Id);
+            if (CloudErrorText is null && !string.IsNullOrWhiteSpace(previousDeviceId))
+            {
+                await CleanupRetiredCloudHostAsync(previousDeviceId);
+            }
         }
+    }
+
+    private async Task CleanupRetiredCloudHostAsync(string hostId)
+    {
+        if (_cloud is not null)
+        {
+            await _cloud.CleanupRetiredCloudHostAsync(hostId);
+            return;
+        }
+        await _client.RemoveHostAsync(hostId);
+        _projects?.RemoveRemoteHostProjects(hostId);
     }
 
     internal Task WakeCloudMachineAsync(string machineId) =>

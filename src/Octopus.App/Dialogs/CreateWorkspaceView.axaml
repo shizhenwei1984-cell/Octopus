@@ -33,6 +33,15 @@
                    IsOpen="{Binding HasError}"
                    Title="{Binding Error}" />
 
+        <!-- 0. Which computer the worktree is made on (design/27 §6.1): shown when a paired computer can take it -->
+        <StackPanel Spacing="4" IsVisible="{Binding HasDevices}">
+            <arc:Select Size="Small" AutoScrollToSelectedItem="False"
+                        Label="{Binding DeviceLabel}"
+                        ItemsSource="{Binding DeviceOptions}"
+                        SelectedValue="{Binding SelectedDevice, Mode=TwoWay}" />
+            <TextBlock Classes="hint" TextWrapping="Wrap" IsVisible="{Binding HasDeviceHint}" Text="{Binding DeviceHint}" />
+        </StackPanel>
+
         <!-- 1. Optional task context binding (GitHub Issue / PR via gh, or URL / Note) -->
         <StackPanel Spacing="8">
             <TextBlock Classes="caption" Text="{l:AppLangResource WorkspaceTaskSection}" />

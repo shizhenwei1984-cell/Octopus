@@ -95,6 +95,32 @@ public class MarkdownFileTextTests
     }
 
     [Fact]
+    public void A_streamed_atomic_write_that_fails_part_way_keeps_the_old_content_and_leaves_no_temporary_file()
+    {
+        var dir = Directory.CreateTempSubdirectory("octopus-atomic-").FullName;
+        try
+        {
+            var path = Path.Combine(dir, "state.json");
+            File.WriteAllText(path, "old");
+            Assert.Throws<InvalidOperationException>(() => AtomicFileWriter.Write(path, stream =>
+            {
+                stream.Write("{\"half\":"u8);
+                throw new InvalidOperationException("the serializer gave up");
+            }));
+            Assert.Equal("old", File.ReadAllText(path));
+            Assert.Equal([path], Directory.GetFileSystemEntries(dir));
+
+            AtomicFileWriter.Write(path, stream => stream.Write("{\"whole\":true}"u8));
+            Assert.Equal("{\"whole\":true}", File.ReadAllText(path));
+            Assert.Equal([path], Directory.GetFileSystemEntries(dir));
+        }
+        finally
+        {
+            Directory.Delete(dir, true);
+        }
+    }
+
+    [Fact]
     public void An_atomic_write_keeps_the_permission_bits_and_follows_a_link()
     {
         if (OperatingSystem.IsWindows()) return; // permission bits and links are the Unix part of the story

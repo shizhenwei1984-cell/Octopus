@@ -28,6 +28,8 @@ public sealed partial class DeviceEntryViewModel : ObservableObject
     private readonly Action<DeviceEntryViewModel> _select;
     private readonly Func<DeviceEntryViewModel, Task> _changeIcon;
     private readonly Func<DeviceEntryViewModel, Task>? _reconnect;
+    private readonly Func<DeviceEntryViewModel, Task>? _disconnect;
+    private readonly Func<DeviceEntryViewModel, Task>? _remove;
 
     public DeviceEntryViewModel(
         string key,
@@ -53,11 +55,17 @@ public sealed partial class DeviceEntryViewModel : ObservableObject
         string? cloudMachineId = null,
         bool requiresPassword = false,
         bool needsPairing = false,
-        bool isAccountDevice = false)
+        bool isAccountDevice = false,
+        bool isPaired = false,
+        bool isOrphaned = false,
+        Func<DeviceEntryViewModel, Task>? disconnect = null,
+        Func<DeviceEntryViewModel, Task>? remove = null)
     {
         _select = select;
         _changeIcon = changeIcon;
         _reconnect = reconnect;
+        _disconnect = disconnect;
+        _remove = remove;
 
         Key = key;
         Kind = kind;
@@ -71,6 +79,8 @@ public sealed partial class DeviceEntryViewModel : ObservableObject
         RequiresPassword = requiresPassword;
         NeedsPairing = needsPairing;
         IsAccountDevice = isAccountDevice;
+        IsPaired = isPaired;
+        IsOrphaned = isOrphaned;
         IsCurrent = isCurrent;
         DefaultColor = defaultColor;
         DefaultIcon = defaultIcon;
@@ -138,12 +148,24 @@ public sealed partial class DeviceEntryViewModel : ObservableObject
     public bool NeedsPairing { get; }
     /// <summary>Listed from the signed-in account rather than from the paired-hosts store.</summary>
     public bool IsAccountDevice { get; }
+    /// <summary>Present in the local paired-hosts store (<c>hosts.json</c>).</summary>
+    public bool IsPaired { get; }
+    /// <summary>Referenced only by leftover local projects after the host was unpaired or reset.</summary>
+    public bool IsOrphaned { get; }
     public bool IsOffline => Status == DeviceConnectionStatus.Offline;
     public bool IsConnecting => Status == DeviceConnectionStatus.Connecting;
     public bool IsOnlineStatus => Status is DeviceConnectionStatus.Local or DeviceConnectionStatus.Online;
     public bool IsSshStatus => Status == DeviceConnectionStatus.Ssh;
-    public bool CanReconnect => IsRemote && IsOffline && _reconnect is not null;
+    public bool CanReconnect => IsRemote && IsOffline && !IsOrphaned && _reconnect is not null;
+    public bool CanConnectInline => IsRemote && !IsAccountDevice && !IsOrphaned && IsOffline && _reconnect is not null;
+    public bool CanDisconnectInline => IsRemote && !IsAccountDevice && !IsOrphaned && (IsOnlineStatus || IsConnecting) && _disconnect is not null;
+    public bool CanRemoveOrphan => IsOrphaned && _remove is not null;
+    public bool ShowCustomizeIcon => !IsOrphaned;
     public string ReconnectLabel => AppLangResources.Get(IsCloud ? AppLangResourceKind.DeviceCloudTapToWake : AppLangResourceKind.DeviceReconnect);
+    public string ConnectActionLabel => AppLangResources.Get(AppLangResourceKind.SettingsRemoteHostsConnect);
+    public string DisconnectActionLabel => AppLangResources.Get(IsConnecting
+        ? AppLangResourceKind.SettingsRemoteHostsCancel
+        : AppLangResourceKind.SettingsRemoteHostsDisconnect);
 
     public double BadgeOpacity => IsOffline ? 0.58 : 1.0;
 
@@ -170,6 +192,9 @@ public sealed partial class DeviceEntryViewModel : ObservableObject
     [RelayCommand] private void Select() => _select(this);
     [RelayCommand] private Task ChangeIconAsync() => _changeIcon(this);
     [RelayCommand(CanExecute = nameof(CanReconnect))] private Task ReconnectAsync() => _reconnect?.Invoke(this) ?? Task.CompletedTask;
+    [RelayCommand(CanExecute = nameof(CanConnectInline))] private Task ConnectAsync() => _reconnect?.Invoke(this) ?? Task.CompletedTask;
+    [RelayCommand(CanExecute = nameof(CanDisconnectInline))] private Task DisconnectAsync() => _disconnect?.Invoke(this) ?? Task.CompletedTask;
+    [RelayCommand(CanExecute = nameof(CanRemoveOrphan))] private Task RemoveAsync() => _remove?.Invoke(this) ?? Task.CompletedTask;
 
     private static string InitialOf(string name) =>
         string.IsNullOrWhiteSpace(name) ? "?" : char.ConvertFromUtf32(char.ConvertToUtf32(name.Trim(), 0)).ToUpperInvariant();

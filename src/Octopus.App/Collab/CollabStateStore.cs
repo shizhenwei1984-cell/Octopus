@@ -92,7 +92,10 @@ public sealed class CollabStateStore(IAppPaths paths)
         }
     }
 
-    public bool Save(string json)
+    public bool Save(string json) => Save(stream => stream.Write(Utf8NoBom.GetBytes(json)));
+
+    /// <summary>Replaces the saved ledger with the UTF-8 JSON <paramref name="write"/> streams out. False when the write failed.</summary>
+    public bool Save(Action<Stream> write)
     {
         lock (_writeGate)
         {
@@ -100,7 +103,7 @@ public sealed class CollabStateStore(IAppPaths paths)
             {
                 var path = FilePath;
                 Directory.CreateDirectory(Path.GetDirectoryName(path)!);
-                AtomicFileWriter.WriteAllBytes(path, Utf8NoBom.GetBytes(json));
+                AtomicFileWriter.Write(path, write);
                 return true;
             }
             catch (Exception e) when (e is IOException or UnauthorizedAccessException)

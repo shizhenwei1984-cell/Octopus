@@ -54,7 +54,11 @@ public sealed class ClaudeSessionSource : ISessionSource
         Task.Run<IReadOnlyList<AgentSessionInfo>>(() => List(accountDirectory, projectPath, cancellationToken), cancellationToken);
 
     public Task<SessionTranscript> ReadAsync(AgentSessionInfo session, CancellationToken cancellationToken = default) =>
-        Task.Run(() => Read(session, cancellationToken), cancellationToken);
+        Task.Run(() => new SessionTranscript(session, ReadTurnsFromFile(session.FilePath, cancellationToken)), cancellationToken);
+
+    /// <summary>Reads conversation turns directly from a Claude transcript <c>.jsonl</c> file.</summary>
+    public static IReadOnlyList<SessionTurn> ReadTurnsFromFile(string filePath, CancellationToken cancellationToken = default) =>
+        ReadTurns(filePath, cancellationToken);
 
     private List<AgentSessionInfo> List(string accountDirectory, string projectPath, CancellationToken cancellationToken)
     {
@@ -165,12 +169,12 @@ public sealed class ClaudeSessionSource : ISessionSource
         return new Scan(length, ticks, any ? cwd ?? "" : null, title, started, updated, prompts + assistantIds.Count + anonymousAssistant, model, branch);
     }
 
-    private static SessionTranscript Read(AgentSessionInfo session, CancellationToken cancellationToken)
+    private static List<SessionTurn> ReadTurns(string filePath, CancellationToken cancellationToken)
     {
         var turns = new List<TurnBuilder>();
         var assistantByMessage = new Dictionary<string, TurnBuilder>(StringComparer.Ordinal);
         var toolByUse = new Dictionary<string, TurnBuilder>(StringComparer.Ordinal);
-        ReadRecords(session.FilePath, cancellationToken, root =>
+        ReadRecords(filePath, cancellationToken, root =>
         {
             var type = StringOf(root, "type");
             if (type is not ("user" or "assistant")) return;
@@ -217,7 +221,7 @@ public sealed class ClaudeSessionSource : ISessionSource
                 }
             }
         });
-        return new SessionTranscript(session, turns.ConvertAll(t => t.Build()));
+        return turns.ConvertAll(t => t.Build());
     }
 
     private sealed class TurnBuilder(SessionTurnRole role, DateTimeOffset? time)

@@ -8,6 +8,13 @@ public interface IDialogService
     /// <summary>True when the confirm button was pressed.</summary>
     Task<bool> ConfirmAsync(string title, string description, string confirmText, bool isDanger = false);
 
+    /// <summary>
+    /// Asks the person to pick one of <paramref name="choices"/> (shown as buttons after a Cancel button, the last one
+    /// primary); returns the chosen id, or null when dismissed. Without a window: null.
+    /// </summary>
+    Task<string?> AskChoiceAsync(string title, string description, IReadOnlyList<(string Id, string Label)> choices) =>
+        Task.FromResult<string?>(null);
+
     /// <summary>Asks for the folder and the name of a new project; null when the dialog was dismissed.</summary>
     Task<NewProjectChoice?> AskNewProjectAsync(NewProjectChoice? initial = null);
 
@@ -83,6 +90,21 @@ public interface IDialogService
         string? defaultAgentName,
         Octopus.App.Services.Workspaces.CreateWorkspaceRequest? initial = null,
         string? initialError = null);
+
+    /// <summary>As above, also offering other computers to make the workspace on (design/27 §6.1).</summary>
+    Task<Octopus.App.Services.Workspaces.CreateWorkspaceRequest?> AskCreateWorkspaceAsync(
+        Octopus.Core.Projects.Project project,
+        string repositoryRoot,
+        IReadOnlyList<Octopus.Git.GitBranch> branches,
+        IReadOnlyList<Octopus.Git.GitWorktree> worktrees,
+        Octopus.App.Services.Workspaces.IGitHubTaskProvider taskProvider,
+        Func<string, string> computePath,
+        string homeDirectory,
+        string? defaultAgentName,
+        IReadOnlyList<Octopus.App.Services.Workspaces.WorkspaceDeviceChoice> devices,
+        Octopus.App.Services.Workspaces.CreateWorkspaceRequest? initial = null,
+        string? initialError = null) =>
+        AskCreateWorkspaceAsync(project, repositoryRoot, branches, worktrees, taskProvider, computePath, homeDirectory, defaultAgentName, initial, initialError);
 
     /// <summary>
     /// Shows the manual "Inspect workspaces" cleanup dialog listing all branch workspaces across local projects,

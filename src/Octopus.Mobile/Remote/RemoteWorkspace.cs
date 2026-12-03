@@ -272,6 +272,8 @@ internal sealed partial class RemoteWorkspace : IRemoteWorkspace, IMobileMarkdow
         var paired = _connections.Hosts.Peers;
         await UiAsync(() =>
         {
+            var prevCloudEnabled = _cloudEnabled;
+            var prevCloudMachine = _cloudMachine;
             if (cloudResult is not null)
             {
                 _cloudEnabled = cloudResult.Enabled;
@@ -283,7 +285,10 @@ internal sealed partial class RemoteWorkspace : IRemoteWorkspace, IMobileMarkdow
                 _cloudMachine = null;
             }
             Merge(paired, devices, _cloudMachine);
-            CloudChanged?.Invoke();
+            if (_cloudEnabled != prevCloudEnabled || !Equals(_cloudMachine, prevCloudMachine))
+            {
+                CloudChanged?.Invoke();
+            }
         }).ConfigureAwait(false);
 
         EnsureCloudPolling(_cloudMachine);
@@ -324,45 +329,45 @@ internal sealed partial class RemoteWorkspace : IRemoteWorkspace, IMobileMarkdow
             LlmTunnelProviderMessage? tunnelProvider = null;
             var resolvedModelId = agent?.Models.FirstOrDefault(model => model.Label == request.Model)?.Id;
 
-            if (project.Host.IsCloud && agent is not null)
+            if (project.Host.IsCloud && agent is not null
+                && request.UseCoWorkProvider != false
+                && _cowork is not null
+                && _connections.LlmProxy is not null
+                && client.SupportsLlmTunnel)
             {
-                if (_cowork is null || _connections.LlmProxy is null || !client.SupportsLlmTunnel)
+                var coworkProvider = await _cowork.GetProviderForAgentAsync(agent.Id, cancellationToken).ConfigureAwait(false);
+                if (coworkProvider is not null)
                 {
-                    throw new IOException("Octopus Cloud 仅支持使用 CoWork 提供商，请先绑定 CoWork 账号。");
-                }
+                    var grantToken = _connections.LlmProxy.IssueGrant(hostId, coworkProvider.ProviderId);
+                    tunnelProvider = new LlmTunnelProviderMessage
+                    {
+                        GrantToken = grantToken,
+                        DisplayName = coworkProvider.DisplayName,
+                        Protocol = coworkProvider.Protocol,
+                        AuthEnvPreference = coworkProvider.AuthEnvPreference,
+                        IsolateConfigDir = true,
+                        Models =
+                        [
+                            .. coworkProvider.Models.Select(m => new LlmTunnelModelMessage
+                            {
+                                Id = m.Id,
+                                DisplayName = m.Label,
+                                Tier = m.Tier,
+                            }),
+                        ],
+                    };
 
-                var coworkProvider = await _cowork.GetProviderForAgentAsync(agent.Id, cancellationToken).ConfigureAwait(false)
-                    ?? throw new IOException("Octopus Cloud 仅支持使用 CoWork 提供商，请先绑定 CoWork 账号。");
-
-                var grantToken = _connections.LlmProxy.IssueGrant(hostId, coworkProvider.ProviderId);
-                tunnelProvider = new LlmTunnelProviderMessage
-                {
-                    GrantToken = grantToken,
-                    DisplayName = coworkProvider.DisplayName,
-                    Protocol = coworkProvider.Protocol,
-                    AuthEnvPreference = coworkProvider.AuthEnvPreference,
-                    IsolateConfigDir = true,
-                    Models =
-                    [
-                        .. coworkProvider.Models.Select(m => new LlmTunnelModelMessage
-                        {
-                            Id = m.Id,
-                            DisplayName = m.Label,
-                            Tier = m.Tier,
-                        }),
-                    ],
-                };
-
-                if (!string.IsNullOrWhiteSpace(request.Model))
-                {
-                    var match = coworkProvider.Models.FirstOrDefault(m =>
-                        string.Equals(m.Label, request.Model, StringComparison.OrdinalIgnoreCase)
-                        || string.Equals(m.Id, request.Model, StringComparison.OrdinalIgnoreCase));
-                    resolvedModelId = match?.Id ?? request.Model;
-                }
-                else if (coworkProvider.Models.Count > 0)
-                {
-                    resolvedModelId = coworkProvider.Models[0].Id;
+                    if (!string.IsNullOrWhiteSpace(request.Model))
+                    {
+                        var match = coworkProvider.Models.FirstOrDefault(m =>
+                            string.Equals(m.Label, request.Model, StringComparison.OrdinalIgnoreCase)
+                            || string.Equals(m.Id, request.Model, StringComparison.OrdinalIgnoreCase));
+                        resolvedModelId = match?.Id ?? request.Model;
+                    }
+                    else if (coworkProvider.Models.Count > 0)
+                    {
+                        resolvedModelId = coworkProvider.Models[0].Id;
+                    }
                 }
             }
 
@@ -935,9 +940,10 @@ internal sealed partial class RemoteWorkspace : IRemoteWorkspace, IMobileMarkdow
         Hosts.Clear();
         _states.Clear();
         OtherDevices.Clear();
+        var hadCloud = _cloudEnabled || _cloudMachine is not null;
         _cloudEnabled = false;
         _cloudMachine = null;
-        CloudChanged?.Invoke();
+        if (hadCloud) CloudChanged?.Invoke();
     }
 
     // How the row says the computer is reached: a live connection counts; before pairing, what the service says.
@@ -1106,20 +1112,7 @@ internal sealed partial class RemoteWorkspace : IRemoteWorkspace, IMobileMarkdow
             Ui(() =>
             {
                 if (load != Volatile.Read(ref state.Loads) || _states.GetValueOrDefault(hostId) != state) return;
-                var mappedAgents = agents.Select(agent => new AgentOption(
-                    agent.Id,
-                    agent.Name,
-                    InitialOf(agent.Name),
-                    ColorOf(agent.Id),
-                    [.. agent.Models.Select(model => model.Label)],
-                    [.. agent.Efforts.Select(effort => effort.Label)],
-                    agent.SupportsAcp,
-                    agent.DefaultSurface == ItemSurfaces.Gui)).ToList();
-                if (!mappedAgents.Select(a => (a.Id, a.SupportsAcp, a.DefaultGui)).SequenceEqual(state.Host.Agents.Select(a => (a.Id, a.SupportsAcp, a.DefaultGui))))
-                {
-                    state.Agents = agents.ToDictionary(agent => agent.Id, StringComparer.Ordinal);
-                    state.Host.Agents = mappedAgents;
-                }
+                ApplyAgents(state, agents);
                 ApplyProjectGroups(state.Host, projectGroups);
                 Apply(state, client, projects, items);
                 ApplyBots(state.Host, bots);
@@ -1128,6 +1121,44 @@ internal sealed partial class RemoteWorkspace : IRemoteWorkspace, IMobileMarkdow
         }
         catch (Exception e) when (e is IOException or RemoteException or OperationCanceledException or ObjectDisposedException)
         {
+        }
+    }
+
+    public async Task RefreshAgentsAsync(RemoteHost host, bool rescan = true, CancellationToken cancellationToken = default)
+    {
+        if (!_states.TryGetValue(host.Id, out var state)) return;
+        if (_connections.ClientOf(host.Id) is null) return;
+        try
+        {
+            var agents = await _connections.RefreshAgentsAsync(host.Id, rescan, minInterval: null, cancellationToken).ConfigureAwait(false);
+            Ui(() =>
+            {
+                if (_states.GetValueOrDefault(host.Id) == state)
+                {
+                    ApplyAgents(state, agents);
+                }
+            });
+        }
+        catch (Exception e) when (e is IOException or RemoteException or OperationCanceledException or ObjectDisposedException)
+        {
+        }
+    }
+
+    private static void ApplyAgents(HostState state, IReadOnlyList<AgentMessage> agents)
+    {
+        var mappedAgents = agents.Select(agent => new AgentOption(
+            agent.Id,
+            agent.Name,
+            InitialOf(agent.Name),
+            ColorOf(agent.Id),
+            [.. agent.Models.Select(model => model.Label)],
+            [.. agent.Efforts.Select(effort => effort.Label)],
+            agent.SupportsAcp,
+            agent.DefaultSurface == ItemSurfaces.Gui)).ToList();
+        if (!mappedAgents.Select(a => (a.Id, a.SupportsAcp, a.DefaultGui)).SequenceEqual(state.Host.Agents.Select(a => (a.Id, a.SupportsAcp, a.DefaultGui))))
+        {
+            state.Agents = agents.ToDictionary(agent => agent.Id, StringComparer.Ordinal);
+            state.Host.Agents = mappedAgents;
         }
     }
 

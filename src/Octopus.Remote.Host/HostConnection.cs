@@ -15,6 +15,9 @@ internal sealed class HostConnection : IAsyncDisposable
     private readonly ConcurrentDictionary<uint, Subscriber> _subscribers = new();
     private readonly ConcurrentDictionary<uint, StreamSendWindow> _streamSenders = new();
     private readonly ConcurrentDictionary<uint, StreamWriteReceiver> _streamReceivers = new();
+    // Git bundles received on this connection, by upload id: files in the temporary folder, deleted once imported or when it closes.
+    private readonly ConcurrentDictionary<string, string> _bundles = new(StringComparer.Ordinal);
+    private readonly ConcurrentDictionary<uint, (FileStream Stream, string Path)> _bundleWrites = new();
     private readonly ConcurrentDictionary<string, IDisposable> _watches = new(StringComparer.Ordinal);
     // The GUI conversations the device looks at, by item id; guarded by itself.
     private readonly Dictionary<string, ConversationSubscriber> _conversations = new(StringComparer.Ordinal);
@@ -122,12 +125,30 @@ internal sealed class HostConnection : IAsyncDisposable
             await _workspace.RenameItemAsync(request.ItemId, request.Title).ConfigureAwait(false);
             return new Nothing();
         });
-        _connection.Handle(RemoteMethods.WorkspaceOptions, json.ProjectRefMessage, json.WorkspaceOptionsMessage,
-            (request, _) => _workspace.GetWorkspaceOptionsAsync(request.ProjectId));
+        _connection.Handle(RemoteMethods.WorkspaceOptions, json.WorkspaceOptionsRequestMessage, json.WorkspaceOptionsMessage,
+            (request, _) => _workspace.GetWorkspaceOptionsAsync(request));
+        _connection.Handle(RemoteMethods.WorkspaceRemove, json.RemoveWorkspaceMessage, json.RemoveWorkspaceResultMessage,
+            (request, _) => _workspace.RemoveWorkspaceAsync(request));
+        _connection.Handle(RemoteMethods.WorkspaceStatus, json.WorkspaceRefMessage, json.WorkspaceStatusMessage,
+            (request, _) => _workspace.GetWorkspaceStatusAsync(request));
+        _connection.Handle(RemoteMethods.RepoClone, json.RepoCloneMessage, json.ProjectMessage,
+            (request, _) => _workspace.CloneRepositoryAsync(request));
+        _connection.Handle(RemoteMethods.RepoHaveRefs, json.RepoRefsRequestMessage, json.RepoRefsMessage,
+            (request, _) => _workspace.GetRepositoryRefsAsync(request));
+        _connection.Handle(RemoteMethods.RepoBundleStream, json.RepoBundleStreamMessage, json.Nothing,
+            (request, _) => StartBundleStreamAsync(request));
+        _connection.Handle(RemoteMethods.RepoBundleFinish, json.ChannelMessage, json.RepoBundleUploadedMessage,
+            (request, _) => FinishBundleStreamAsync(request.Channel));
+        _connection.Handle(RemoteMethods.RepoImportBundle, json.RepoImportBundleMessage, json.RepoImportResultMessage,
+            (request, _) => ImportBundleAsync(request));
+        _connection.Handle(RemoteMethods.WorkspaceExport, json.WorkspaceExportRequestMessage, json.WorkspaceExportMessage,
+            (request, _) => ExportWorkspaceAsync(request));
+        _connection.Handle(RemoteMethods.RepoBundleRead, json.RepoBundleReadMessage, json.ReadStreamReadyMessage,
+            (request, _) => StartBundleReadAsync(request));
         _connection.Handle(RemoteMethods.WorkspaceCreate, json.CreateWorkspaceMessage, json.WorkspaceMessage,
             (request, _) => _workspace.CreateWorkspaceAsync(request));
-        _connection.Handle(RemoteMethods.AgentCatalog, json.Nothing, json.AgentListMessage,
-            async (_, _) => new AgentListMessage { Agents = [.. await _workspace.ListAgentsAsync().ConfigureAwait(false)] });
+        _connection.Handle(RemoteMethods.AgentCatalog, json.AgentCatalogRequestMessage, json.AgentListMessage,
+            async (request, ct) => new AgentListMessage { Agents = [.. await _workspace.ListAgentsAsync(request.Rescan, ct).ConfigureAwait(false)] });
         _connection.Handle(RemoteMethods.SessionAttach, json.AttachMessage, json.AttachedMessage, (request, _) => AttachAsync(request));
         _connection.Handle(RemoteMethods.SessionDetach, json.ChannelMessage, json.Nothing, (request, _) =>
         {
@@ -200,6 +221,14 @@ internal sealed class HostConnection : IAsyncDisposable
         foreach (var channel in _streamSenders.Keys)
         {
             if (_streamSenders.TryRemove(channel, out var sender)) sender.Abort();
+        }
+        foreach (var channel in _bundleWrites.Keys)
+        {
+            DropBundleWrite(channel);
+        }
+        foreach (var upload in _bundles.Keys)
+        {
+            if (_bundles.TryRemove(upload, out var file)) TryDelete(file);
         }
         foreach (var channel in _streamReceivers.Keys)
         {
@@ -583,7 +612,14 @@ internal sealed class HostConnection : IAsyncDisposable
                         sequence = ++_sequence;
                     }
                     var numbered = AdaptUpdateForPeer(update, itemId, sequence, supportsV2);
-                    await owner._connection.NotifyAsync(RemoteMethods.AcpUpdate, numbered, RemoteJsonContext.Default.AcpUpdateMessage).ConfigureAwait(false);
+                    try
+                    {
+                        await owner._connection.NotifyAsync(RemoteMethods.AcpUpdate, numbered, RemoteJsonContext.Default.AcpUpdateMessage).ConfigureAwait(false);
+                    }
+                    catch (RemoteException e) when (e.Code == RemoteProtocol.MessageTooLarge)
+                    {
+                        // One update too large for the link is dropped; the ones after it still go.
+                    }
                 }
             }
             catch (Exception e) when (e is IOException or OperationCanceledException or ObjectDisposedException)
@@ -857,6 +893,155 @@ internal sealed class HostConnection : IAsyncDisposable
         return new Nothing();
     }
 
+    private Task<Nothing> StartBundleStreamAsync(RepoBundleStreamMessage request)
+    {
+        if (request.Channel == 0) throw new RemoteException(RemoteProtocol.InvalidParams, "A stream channel is needed.");
+        if (request.Size is < 0 or > RemoteMethods.BundleMaxBytes) throw new RemoteException(RemoteProtocol.InvalidParams, "The bundle is too large.");
+        var upload = Guid.NewGuid().ToString("N");
+        var folder = Path.Combine(Path.GetTempPath(), "octopus-bundles");
+        Directory.CreateDirectory(folder);
+        var path = Path.Combine(folder, upload + ".bundle");
+        var stream = new FileStream(path, FileMode.CreateNew, FileAccess.Write, FileShare.None, 81920, useAsync: true);
+        long written = 0;
+        var receiver = new StreamWriteReceiver(this, request.Channel,
+            async chunk =>
+            {
+                written += chunk.Length;
+                if (written > request.Size) throw new RemoteException(RemoteProtocol.InvalidParams, "The bundle is larger than announced.");
+                await stream.WriteAsync(chunk).ConfigureAwait(false);
+            },
+            async () =>
+            {
+                _bundleWrites.TryRemove(request.Channel, out _);
+                await stream.DisposeAsync().ConfigureAwait(false);
+                if (written != request.Size)
+                {
+                    TryDelete(path);
+                    throw new RemoteException(RemoteProtocol.InvalidParams, "The bundle arrived incomplete.");
+                }
+                _bundles[upload] = path;
+                return upload;
+            });
+        if (!_streamReceivers.TryAdd(request.Channel, receiver))
+        {
+            receiver.Abort();
+            stream.Dispose();
+            TryDelete(path);
+            throw new RemoteException(RemoteProtocol.InvalidParams, "The channel is in use.");
+        }
+        _bundleWrites[request.Channel] = (stream, path);
+        return Task.FromResult(new Nothing());
+    }
+
+    /// <summary>A bundle that will not be completed: its file is closed and deleted.</summary>
+    private void DropBundleWrite(uint channel)
+    {
+        if (!_bundleWrites.TryRemove(channel, out var write)) return;
+        try { write.Stream.Dispose(); }
+        catch (IOException) { }
+        TryDelete(write.Path);
+    }
+
+    private async Task<RepoBundleUploadedMessage> FinishBundleStreamAsync(uint channel)
+    {
+        if (!_streamReceivers.TryRemove(channel, out var receiver))
+        {
+            throw new RemoteException(RemoteMethods.NotFound, "No bundle stream is active on this channel.");
+        }
+        try
+        {
+            var upload = await receiver.FinishAsync().ConfigureAwait(false);
+            return new RepoBundleUploadedMessage { UploadId = upload ?? "" };
+        }
+        catch
+        {
+            DropBundleWrite(channel);
+            throw;
+        }
+    }
+
+    private async Task<RepoImportResultMessage> ImportBundleAsync(RepoImportBundleMessage request)
+    {
+        if (!_bundles.TryRemove(request.UploadId, out var path))
+        {
+            throw new RemoteException(RemoteMethods.NotFound, "No such bundle was uploaded on this connection.");
+        }
+        try
+        {
+            return await _workspace.ImportBundleAsync(request, path).ConfigureAwait(false);
+        }
+        finally
+        {
+            TryDelete(path);
+        }
+    }
+
+    private async Task<WorkspaceExportMessage> ExportWorkspaceAsync(WorkspaceExportRequestMessage request)
+    {
+        var (result, bundle) = await _workspace.ExportWorkspaceAsync(request).ConfigureAwait(false);
+        if (bundle is not null)
+        {
+            var upload = Guid.NewGuid().ToString("N");
+            _bundles[upload] = bundle;
+            result.UploadId = upload;
+            result.Size = new FileInfo(bundle).Length;
+        }
+        return result;
+    }
+
+    /// <summary>Streams an exported bundle on the client's channel; the file goes once sent (or when the connection closes).</summary>
+    private Task<ReadStreamReadyMessage> StartBundleReadAsync(RepoBundleReadMessage request)
+    {
+        if (request.Channel == 0) throw new RemoteException(RemoteProtocol.InvalidParams, "A stream channel is needed.");
+        if (!_bundles.TryRemove(request.UploadId, out var path) || !File.Exists(path))
+        {
+            throw new RemoteException(RemoteMethods.NotFound, "No such bundle was made on this connection.");
+        }
+        var window = new StreamSendWindow();
+        if (!_streamSenders.TryAdd(request.Channel, window))
+        {
+            _bundles[request.UploadId] = path;
+            throw new RemoteException(RemoteProtocol.InvalidParams, "The channel is in use.");
+        }
+        var size = new FileInfo(path).Length;
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                await using var file = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read, 81920, useAsync: true);
+                var chunkSize = Math.Clamp(_connection.MaxChunkBytes, 16 * 1024, RemoteMethods.FilePieceBytes);
+                var buffer = new byte[chunkSize];
+                long offset = 0;
+                while (offset < size && !window.IsAborted)
+                {
+                    var length = (int)Math.Min(chunkSize, size - offset);
+                    if (!await window.WaitForCreditAsync((ulong)offset, length).ConfigureAwait(false)) return;
+                    var read = await file.ReadAsync(buffer.AsMemory(0, length)).ConfigureAwait(false);
+                    if (read == 0) break;
+                    await _connection.SendDataAsync(FrameType.StreamData, request.Channel, buffer.AsMemory(0, read)).ConfigureAwait(false);
+                    offset += read;
+                }
+                await _connection.SendDataAsync(FrameType.StreamEnd, request.Channel, new byte[] { 0 }).ConfigureAwait(false);
+            }
+            catch (Exception e) when (e is IOException or ObjectDisposedException or OperationCanceledException or RemoteException)
+            {
+                // The connection went away; the client's read fails on its own.
+            }
+            finally
+            {
+                _streamSenders.TryRemove(request.Channel, out _);
+                TryDelete(path);
+            }
+        });
+        return Task.FromResult(new ReadStreamReadyMessage { Size = size });
+    }
+
+    private static void TryDelete(string path)
+    {
+        try { File.Delete(path); }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
+    }
+
     private Task<Nothing> StartUploadStreamAsync(UploadStreamMessage request)
     {
         if (request.Channel == 0) throw new RemoteException(RemoteProtocol.InvalidParams, "A stream channel is needed.");
@@ -1062,6 +1247,7 @@ internal sealed class HostConnection : IAsyncDisposable
     {
         try { await _connection.NotifyAsync(method, value, type).ConfigureAwait(false); }
         catch (Exception e) when (e is IOException or OperationCanceledException or ObjectDisposedException) { }
+        catch (RemoteException e) when (e.Code == RemoteProtocol.MessageTooLarge) { }
     }
 
     /// <summary>
@@ -1079,6 +1265,7 @@ internal sealed class HostConnection : IAsyncDisposable
         private readonly Channel<Item> _queue = Channel.CreateUnbounded<Item>(new UnboundedChannelOptions { SingleReader = true });
         private readonly object _gate = new();
         private ulong _acknowledged;
+        private bool _begun;
         private bool _lagging;
         private int _disposed;
 
@@ -1091,7 +1278,11 @@ internal sealed class HostConnection : IAsyncDisposable
         public void Begin(ISessionAttachment attachment)
         {
             Attachment = attachment;
-            lock (_gate) _acknowledged = attachment.Position;
+            lock (_gate)
+            {
+                _acknowledged = attachment.Position;
+                _begun = true;
+            }
             var resumed = attachment.Resumed;
             var snapshot = resumed ? [] : attachment.TakeSnapshot();
             _ = Task.Run(() => SendLoopAsync(snapshot, resumed));
@@ -1110,7 +1301,9 @@ internal sealed class HostConnection : IAsyncDisposable
             lock (_gate)
             {
                 if (_lagging) return;
-                if (position + (ulong)bytes.Length - _acknowledged > MaxBacklog)
+                // Before Begin there is no starting point to measure from, and nothing has been sent: what queues
+                // meanwhile is a resume's replay from the ring (at most its megabyte) or output racing the attach.
+                if (_begun && position + (ulong)bytes.Length - _acknowledged > MaxBacklog)
                 {
                     _lagging = true;
                     _queue.Writer.TryComplete();

@@ -96,13 +96,77 @@ public sealed class ThemeGlassRimOverlay : Control
         _pointerNorm = null;
     }
 
+    private static readonly Dictionary<(bool IsDark, int IntensityBucket, bool Boosted), CachedStaticRim> StaticRimCache = [];
+
+    private sealed record CachedStaticRim(IPen? OuterPen, IBrush BevelBrush, IPen FresnelPen);
+
+    private static CachedStaticRim GetStaticRim(bool isDark, double intensity, bool boosted)
+    {
+        var bucket = Math.Clamp((int)Math.Round(intensity * 50.0), 1, 50);
+        var key = (isDark, bucket, boosted);
+        if (StaticRimCache.TryGetValue(key, out var cached))
+        {
+            return cached;
+        }
+        if (StaticRimCache.Count >= 64)
+        {
+            StaticRimCache.Clear();
+        }
+        var quantized = bucket / 50.0;
+        IPen? outerPen = null;
+        if (!boosted)
+        {
+            var outerAlpha = (byte)Math.Clamp((int)Math.Round((isDark ? 112 : 30) * Math.Max(0.55, quantized)), 12, 140);
+            var outerColor = isDark
+                ? Color.FromArgb(outerAlpha, 0, 0, 0)
+                : Color.FromArgb(outerAlpha, 15, 23, 42);
+            outerPen = new Pen(new SolidColorBrush(outerColor).ToImmutable(), isDark ? 0.9 : 0.85).ToImmutable();
+        }
+
+        var bevelAlpha = (byte)Math.Clamp((int)Math.Round((isDark ? 16 : 44) * quantized), 3, 64);
+        var bevelBrush = new LinearGradientBrush
+        {
+            StartPoint = new RelativePoint(0.5, 0.0, RelativeUnit.Relative),
+            EndPoint = new RelativePoint(0.5, 1.0, RelativeUnit.Relative),
+            GradientStops =
+            [
+                new GradientStop(Color.FromArgb(bevelAlpha, 255, 255, 255), 0.0),
+                new GradientStop(Color.FromArgb(0, 255, 255, 255), 1.0),
+            ],
+        }.ToImmutable();
+
+        var focusScale = boosted ? 0.65 : 1.0;
+        var peakAlpha = (byte)Math.Clamp((int)Math.Round((isDark ? 108 : 215) * quantized * focusScale), 12, 235);
+        var upperMidAlpha = (byte)Math.Clamp((int)Math.Round((isDark ? 28 : 96) * quantized * focusScale), 5, 115);
+        var lowerMidAlpha = (byte)Math.Clamp((int)Math.Round((isDark ? 18 : 62) * quantized * focusScale), 4, 80);
+        var tailAlpha = (byte)Math.Clamp((int)Math.Round((isDark ? 66 : 162) * quantized * focusScale), 10, 190);
+        var fresnelBrush = new LinearGradientBrush
+        {
+            StartPoint = new RelativePoint(0.0, 0.0, RelativeUnit.Relative),
+            EndPoint = new RelativePoint(1.0, 1.0, RelativeUnit.Relative),
+            GradientStops =
+            [
+                new GradientStop(Color.FromArgb(peakAlpha, 255, 255, 255), 0.00),
+                new GradientStop(Color.FromArgb(upperMidAlpha, 255, 255, 255), 0.30),
+                new GradientStop(Color.FromArgb(lowerMidAlpha, 255, 255, 255), 0.66),
+                new GradientStop(Color.FromArgb(tailAlpha, 255, 255, 255), 1.00),
+            ],
+        }.ToImmutable();
+        var fresnelPen = new Pen(fresnelBrush, 1.0).ToImmutable();
+        cached = new CachedStaticRim(outerPen, bevelBrush, fresnelPen);
+        StaticRimCache[key] = cached;
+        return cached;
+    }
+
     private void OnParentPointerMoved(object? sender, PointerEventArgs e)
     {
-        if (Bounds.Width < 8 || Bounds.Height < 8) return;
+        // Never invalidate full-island surfaces (WorkspaceIsland / SidebarIsland / RightIsland) on pointer motion:
+        // dirtying an 800x600+ overlay forces Skia to repaint the entire terminal/timeline/blur stack at 60-120 Hz.
+        if (Bounds.Width < 8 || Bounds.Height < 8 || Bounds.Width > 640 || Bounds.Height > 360) return;
         var pos = e.GetPosition(this);
         var nx = Math.Clamp(pos.X / Bounds.Width, 0.0, 1.0);
         var ny = Math.Clamp(pos.Y / Bounds.Height, 0.0, 1.0);
-        if (_pointerNorm is { } prev && Math.Abs(prev.X - nx) < 0.015 && Math.Abs(prev.Y - ny) < 0.015) return;
+        if (_pointerNorm is { } prev && Math.Abs(prev.X - nx) < 0.025 && Math.Abs(prev.Y - ny) < 0.025) return;
         _pointerNorm = new Point(nx, ny);
         InvalidateVisual();
     }
@@ -148,68 +212,34 @@ public sealed class ThemeGlassRimOverlay : Control
     {
         if (intensity <= 0.01) return;
 
+        var cached = GetStaticRim(isDark, intensity, boosted);
+
         // 1. Concentric outer hairline contour strictly inside rect (never clipped, crisp against any wallpaper).
         var outerInset = 0.45;
         var outerRect = rect.Deflate(outerInset);
         var outerRadius = Math.Max(0, radius - outerInset);
-        if (!boosted)
+        if (cached.OuterPen is { } outerPen)
         {
-            var outerAlpha = (byte)Math.Clamp((int)Math.Round((isDark ? 112 : 30) * Math.Max(0.55, intensity)), 12, 140);
-            var outerColor = isDark
-                ? Color.FromArgb(outerAlpha, 0, 0, 0)
-                : Color.FromArgb(outerAlpha, 15, 23, 42);
-            var outerPen = new Pen(new SolidColorBrush(outerColor), isDark ? 0.9 : 0.85);
             context.DrawRectangle(null, outerPen, new RoundedRect(outerRect, outerRadius));
         }
 
         // 2. Delicate curved top glass lip bevel (narrow overhead light catch; leaves header typography crisp).
-        var bevelAlpha = (byte)Math.Clamp((int)Math.Round((isDark ? 16 : 44) * intensity), 3, 64);
         var bevelHeight = Math.Min(18.0, rect.Height * 0.12);
         var bevelRect = new Rect(rect.X + 1.0, rect.Y + 1.0, Math.Max(0, rect.Width - 2.0), Math.Max(0, bevelHeight));
         if (bevelRect.Width > 4 && bevelRect.Height > 2)
         {
-            var bevelBrush = new LinearGradientBrush
-            {
-                StartPoint = new RelativePoint(0.5, 0.0, RelativeUnit.Relative),
-                EndPoint = new RelativePoint(0.5, 1.0, RelativeUnit.Relative),
-                GradientStops =
-                [
-                    new GradientStop(Color.FromArgb(bevelAlpha, 255, 255, 255), 0.0),
-                    new GradientStop(Color.FromArgb(0, 255, 255, 255), 1.0),
-                ],
-            };
             using (context.PushClip(new RoundedRect(rect.Deflate(1.0), Math.Max(0, radius - 1.0))))
             {
-                context.FillRectangle(bevelBrush, bevelRect);
+                context.FillRectangle(cached.BevelBrush, bevelRect);
             }
         }
 
         // 3. Concentric inner directional Fresnel specular rim (sits cleanly inside outer hairline).
-        //    When boosted (focused input card with an accent focus ring), step back slightly so the accent border stays crisp.
         var rimInset = 1.25;
         var rimRect = rect.Deflate(rimInset);
         var rimRadius = Math.Max(0, radius - rimInset);
         var focusScale = boosted ? 0.65 : 1.0;
-
-        var peakAlpha = (byte)Math.Clamp((int)Math.Round((isDark ? 108 : 215) * intensity * focusScale), 12, 235);
-        var upperMidAlpha = (byte)Math.Clamp((int)Math.Round((isDark ? 28 : 96) * intensity * focusScale), 5, 115);
-        var lowerMidAlpha = (byte)Math.Clamp((int)Math.Round((isDark ? 18 : 62) * intensity * focusScale), 4, 80);
-        var tailAlpha = (byte)Math.Clamp((int)Math.Round((isDark ? 66 : 162) * intensity * focusScale), 10, 190);
-
-        var fresnelBrush = new LinearGradientBrush
-        {
-            StartPoint = new RelativePoint(0.0, 0.0, RelativeUnit.Relative),
-            EndPoint = new RelativePoint(1.0, 1.0, RelativeUnit.Relative),
-            GradientStops =
-            [
-                new GradientStop(Color.FromArgb(peakAlpha, 255, 255, 255), 0.00),
-                new GradientStop(Color.FromArgb(upperMidAlpha, 255, 255, 255), 0.30),
-                new GradientStop(Color.FromArgb(lowerMidAlpha, 255, 255, 255), 0.66),
-                new GradientStop(Color.FromArgb(tailAlpha, 255, 255, 255), 1.00),
-            ],
-        };
-        var fresnelPen = new Pen(fresnelBrush, 1.0);
-        context.DrawRectangle(null, fresnelPen, new RoundedRect(rimRect, rimRadius));
+        context.DrawRectangle(null, cached.FresnelPen, new RoundedRect(rimRect, rimRadius));
 
         // 4. Optional aspect-aware cursor-following specular glint along the inner Fresnel rim (event-driven, zero timer).
         if (pointerNorm is { } pt)

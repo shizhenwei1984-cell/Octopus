@@ -2202,8 +2202,8 @@ internal sealed class CollabLedger : IDisposable
 
             // Serialize and save outside Gate so concurrent collab operations never stall behind I/O,
             // while _persistGate prevents any other flush from capturing the staged transition before commit or rollback.
-            var json = JsonSerializer.Serialize(doc, Json.CollabLedgerDocument);
-            var saved = _store.Save(json);
+            // Stream straight into the file like FlushCore does: a whole-ledger string plus its UTF-8 copy cost about three times the file per save.
+            var saved = _store.Save(stream => JsonSerializer.Serialize(stream, doc, Json.CollabLedgerDocument));
 
             lock (Gate)
             {
@@ -2250,9 +2250,9 @@ internal sealed class CollabLedger : IDisposable
                 }
             }
 
-            // Serialize outside Gate so concurrent collab operations never stall behind multi-megabyte JSON formatting.
-            var json = JsonSerializer.Serialize(doc, Json.CollabLedgerDocument);
-            var saved = _store.Save(json);
+            // Serialize outside Gate so concurrent collab operations never stall behind multi-megabyte JSON formatting, and
+            // straight into the file: a whole-ledger string plus its UTF-8 copy cost about three times the file per save.
+            var saved = _store.Save(stream => JsonSerializer.Serialize(stream, doc, Json.CollabLedgerDocument));
 
             lock (Gate)
             {

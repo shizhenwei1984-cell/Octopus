@@ -93,6 +93,17 @@ public sealed class BotDockController : IDisposable
         {
             ++_activateVersion;
         }
+        SyncPaneHostVisibility();
+    }
+
+    private void SyncPaneHostVisibility()
+    {
+        foreach (var pane in _panes.Values)
+        {
+            var visible = _active && (ReferenceEquals(pane, Layout.ActivePane)
+                || (pane.Group is { } group && ReferenceEquals(group.ActivePane, pane)));
+            _registry.Find(pane.Id)?.SetHostVisible(visible);
+        }
     }
 
     public void ActivateCurrent()
@@ -242,6 +253,7 @@ public sealed class BotDockController : IDisposable
             try { _bots.ActivateBackingItem(_botId, pane.Id); }
             finally { _syncing = false; }
         }
+        SyncPaneHostVisibility();
         Dispatcher.UIThread.Post(() =>
         {
             if (_active && !_disposed && ReferenceEquals(Layout.ActivePane, pane))

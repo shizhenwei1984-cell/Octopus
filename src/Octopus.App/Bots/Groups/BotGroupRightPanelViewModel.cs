@@ -94,6 +94,7 @@ public sealed partial class BotGroupTraceStepViewModel : ObservableObject
 {
     public BotGroupTraceStepViewModel(BotGroupTraceStep step)
     {
+        Step = step;
         Id = step.Id;
         IsThought = step.IsThought;
         Title = step.Title;
@@ -111,6 +112,7 @@ public sealed partial class BotGroupTraceStepViewModel : ObservableObject
         IsExpanded = step.IsRunning || step.IsFailed || !step.IsThought;
     }
 
+    internal BotGroupTraceStep Step { get; }
     public string Id { get; }
     public bool IsThought { get; }
     public string Title { get; }
@@ -122,10 +124,7 @@ public sealed partial class BotGroupTraceStepViewModel : ObservableObject
     public LucideIconKind Icon { get; }
 
     [ObservableProperty]
-    [NotifyPropertyChangedFor(nameof(ChevronIcon))]
     public partial bool IsExpanded { get; set; }
-
-    public LucideIconKind ChevronIcon => IsExpanded ? LucideIconKind.ChevronDown : LucideIconKind.ChevronRight;
 
     [RelayCommand]
     private void ToggleExpanded()
@@ -201,6 +200,8 @@ public sealed partial class BotGroupRightPanelViewModel : ObservableObject, IDis
     private string? _fileFilterBotId;
     private string? _inspectBotId;
     private string? _inspectChatId;
+    // What the member list was last built from: rebuilding it makes every avatar again.
+    private string? _membersShown;
     private DateTimeOffset _lastInspectorStreamRefresh = DateTimeOffset.MinValue;
 
     public BotGroupRightPanelViewModel(
@@ -233,7 +234,9 @@ public sealed partial class BotGroupRightPanelViewModel : ObservableObject, IDis
             }
             if (e.Kind is BotGroupChangeKind.Messages or BotGroupChangeKind.Approvals)
             {
-                if (current is null)
+                // Another group's transcript or approvals: nothing shown here changed.
+                if (current is null
+                    || (e.GroupId is not null && !string.Equals(e.GroupId, current.Id, StringComparison.Ordinal)))
                 {
                     return;
                 }
@@ -506,14 +509,36 @@ public sealed partial class BotGroupRightPanelViewModel : ObservableObject, IDis
 
     private void RefreshInspectorSteps()
     {
-        InspectorSteps.Clear();
         if (_groups.CurrentGroup is not { } group || string.IsNullOrWhiteSpace(_inspectBotId))
         {
+            if (InspectorSteps.Count > 0) InspectorSteps.Clear();
             HasInspectorSteps = false;
             HasNoInspectorSteps = true;
             return;
         }
         var rawSteps = _groups.GetMemberTraceSteps(group.Id, _groups.CurrentThreadId, _inspectBotId!);
+        // Skip tearing down and recreating the entire ItemsControl when the trace steps have not changed.
+        if (rawSteps.Count == InspectorSteps.Count)
+        {
+            var identical = true;
+            for (var i = 0; i < rawSteps.Count; i++)
+            {
+                var cur = InspectorSteps[i].Step;
+                var next = rawSteps[i];
+                if (!Equals(cur, next))
+                {
+                    identical = false;
+                    break;
+                }
+            }
+            if (identical)
+            {
+                HasInspectorSteps = InspectorSteps.Count > 0;
+                HasNoInspectorSteps = !HasInspectorSteps;
+                return;
+            }
+        }
+        InspectorSteps.Clear();
         foreach (var step in rawSteps)
         {
             InspectorSteps.Add(new BotGroupTraceStepViewModel(step));
@@ -637,6 +662,7 @@ public sealed partial class BotGroupRightPanelViewModel : ObservableObject, IDis
             MemberCountText = "";
             GroupAvatars.Clear();
             Members.Clear();
+            _membersShown = null;
             WorkItems.Clear();
             _allImpactedFiles.Clear();
             FileBotFilters.Clear();
@@ -729,10 +755,10 @@ public sealed partial class BotGroupRightPanelViewModel : ObservableObject, IDis
 
     private void RebuildMembers(BotGroupDefinition group, string? threadId)
     {
-        Members.Clear();
-        DefaultBotOptions.Clear();
         var roomMembers = group.GetRoomMembers(threadId);
         var canRemove = group.Members.Count > 1;
+        var rows = new List<(BotDefinition Bot, BotGroupMember Member, string AgentName, BotGroupMemberLiveActivity? Activity)>(roomMembers.Count);
+        var shown = new System.Text.StringBuilder().Append(canRemove).Append('\u001f');
         foreach (var member in roomMembers)
         {
             var bot = _bots.Bots.FirstOrDefault(b => string.Equals(b.Id, member.BotId, StringComparison.Ordinal));
@@ -740,9 +766,24 @@ public sealed partial class BotGroupRightPanelViewModel : ObservableObject, IDis
             {
                 continue;
             }
-            var avatar = BotGroupUiHelpers.BuildBotAvatar(bot.Id, bot.Name, bot.Color, bot.Icon, bot.Image, _icons);
             var agentName = _catalog.Find(bot.AgentId)?.Name ?? bot.AgentId;
             var activity = _groups.GetMemberLiveActivity(group.Id, threadId, bot.Id);
+            rows.Add((bot, member, agentName, activity));
+            BotGroupUiHelpers.AppendMemberKey(shown, bot, agentName, member.ChatId, activity);
+        }
+        // Most changes of the transcript leave every member as it was.
+        var key = shown.ToString();
+        if (string.Equals(key, _membersShown, StringComparison.Ordinal))
+        {
+            return;
+        }
+        _membersShown = key;
+
+        Members.Clear();
+        DefaultBotOptions.Clear();
+        foreach (var (bot, member, agentName, activity) in rows)
+        {
+            var avatar = BotGroupUiHelpers.BuildBotAvatar(bot.Id, bot.Name, bot.Color, bot.Icon, bot.Image, _icons);
             var vm = new BotGroupRightMemberViewModel(
                 bot,
                 avatar,
@@ -798,6 +839,20 @@ public sealed partial class BotGroupRightPanelViewModel : ObservableObject, IDis
     private void RebuildImpactedFiles(string groupId, string? threadId)
     {
         var files = _groups.GetImpactedFiles(groupId, threadId);
+        // Avoid tearing down FileBotFilters and FilteredImpactedFiles when the file list is unchanged.
+        if (files.Count == _allImpactedFiles.Count)
+        {
+            var identical = true;
+            for (var i = 0; i < files.Count; i++)
+            {
+                if (!Equals(files[i], _allImpactedFiles[i]))
+                {
+                    identical = false;
+                    break;
+                }
+            }
+            if (identical) return;
+        }
         _allImpactedFiles.Clear();
         _allImpactedFiles.AddRange(files);
         ImpactedFileCount = _allImpactedFiles.Count;

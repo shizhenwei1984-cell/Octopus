@@ -6,6 +6,8 @@
   <key>LSRequiresIPhoneOS</key><true/>
   <key>UIDeviceFamily</key><array><integer>1</integer></array>
   <key>UIRequiredDeviceCapabilities</key><array><string>arm64</string></array>
+  <!-- Allow Avalonia's CADisplayLink and touch tracking to run up to 120 Hz on ProMotion iPhones instead of clamping to 60 Hz. -->
+  <key>CADisableMinimumFrameDurationOnPhone</key><true/>
   <key>UISupportedInterfaceOrientations</key><array><string>UIInterfaceOrientationPortrait</string><string>UIInterfaceOrientationLandscapeLeft</string><string>UIInterfaceOrientationLandscapeRight</string></array>
   <!-- The launch screen, which App Store Connect requires of apps built with the iOS 27 SDK (ITMS-90870). A plain
        system-background screen until Avalonia draws the first frame; UILaunchScreen needs iOS 14+, the app needs 15. -->

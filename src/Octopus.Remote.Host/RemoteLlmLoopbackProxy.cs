@@ -68,10 +68,10 @@ public sealed class RemoteLlmLoopbackProxy : IAsyncDisposable
     private bool _disposed;
 
     /// <summary>How long an incoming CLI request waits for the controller to reconnect before returning HTTP 503.</summary>
-    public TimeSpan ReconnectWaitTimeout { get; set; } = TimeSpan.FromSeconds(5);
+    public TimeSpan ReconnectWaitTimeout { get; set; } = TimeSpan.FromSeconds(15);
 
     /// <summary>How long a grant remains rebindable after its controller disconnects.</summary>
-    public TimeSpan DisconnectGracePeriod { get; set; } = TimeSpan.FromMinutes(10);
+    public TimeSpan DisconnectGracePeriod { get; set; } = TimeSpan.FromHours(24);
 
     /// <summary>The loopback TCP port once started, or 0 before the first grant is registered.</summary>
     public int Port => Volatile.Read(ref _port);
@@ -279,21 +279,21 @@ public sealed class RemoteLlmLoopbackProxy : IAsyncDisposable
 
         try
         {
-            var openTask = connection.RequestAsync(
-                RemoteMethods.LlmProxyOpen,
-                openMsg,
-                RemoteJsonContext.Default.LlmProxyOpenMessage,
-                RemoteJsonContext.Default.LlmProxyOpenResultMessage,
-                callCts.Token);
-
-            if (streamBody)
-            {
-                await SendBodyStreamAsync(connection, channel, body, callCts.Token).ConfigureAwait(false);
-            }
-
             LlmProxyOpenResultMessage head;
             try
             {
+                var openTask = connection.RequestAsync(
+                    RemoteMethods.LlmProxyOpen,
+                    openMsg,
+                    RemoteJsonContext.Default.LlmProxyOpenMessage,
+                    RemoteJsonContext.Default.LlmProxyOpenResultMessage,
+                    callCts.Token);
+
+                if (streamBody)
+                {
+                    await SendBodyStreamAsync(connection, channel, body, callCts.Token).ConfigureAwait(false);
+                }
+
                 head = await openTask.ConfigureAwait(false);
             }
             catch (RemoteException ex)
@@ -695,6 +695,13 @@ public sealed class RemoteLlmLoopbackProxy : IAsyncDisposable
             }
             catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
             {
+                lock (_gate)
+                {
+                    if (ReferenceEquals(_waiter, waiter))
+                    {
+                        _waiter = null;
+                    }
+                }
                 return null;
             }
         }

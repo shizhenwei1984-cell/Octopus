@@ -44,6 +44,7 @@ public static class Program
         MobileHost.Account = remote.Account;
         MobileHost.OpenBrowser = OpenBrowser;
         MobileHost.ScanQrCode = IosQrScanner.ScanAsync;
+        MobileHost.PickImage = IosImagePicker.PickAsync;
         MobileHost.Voice = new Voice.VoiceService(store, new IosSpeechDictation(), () => new IosAudioCapture(),
             account: remote.GetServerAsync, signedIn: () => remote.Account.IsSignedIn);
         MobileHost.Haptic = IosHaptics.Perform;

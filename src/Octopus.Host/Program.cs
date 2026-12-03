@@ -96,6 +96,10 @@ internal static class Program
         var hostRuntime = AppHost.Get<RemoteHostRuntime>();
         var projects = AppHost.Get<Octopus.App.Services.IProjectService>();
 
+        // Seed standard shell init files when a fresh persistent volume is mounted over /home/octo so bash login shells
+        // source ~/.bashrc (where manual CLI installers typically append PATH exports).
+        EnsureShellProfileFiles();
+
         // Ensure projects are loaded and provision a default ~/workspace project on brand-new cloud machines
         // so desktop & mobile clients can immediately open terminals and run agents without manual setup.
         await EnsureDefaultWorkspaceProjectAsync(projects).ConfigureAwait(false);
@@ -224,6 +228,35 @@ internal static class Program
                 Console.Error.WriteLine($"[octopus-host] enrollment rejected: {ex.Message}");
                 return;
             }
+        }
+    }
+
+    private static void EnsureShellProfileFiles()
+    {
+        if (!OperatingSystem.IsLinux()) return;
+        try
+        {
+            var home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+            if (string.IsNullOrWhiteSpace(home)) home = "/home/octo";
+            if (!Directory.Exists(home)) return;
+
+            var hasLoginProfile = File.Exists(Path.Combine(home, ".profile"))
+                || File.Exists(Path.Combine(home, ".bash_profile"))
+                || File.Exists(Path.Combine(home, ".bash_login"));
+            if (!hasLoginProfile && File.Exists("/etc/skel/.profile"))
+            {
+                File.Copy("/etc/skel/.profile", Path.Combine(home, ".profile"), overwrite: false);
+            }
+
+            var bashrc = Path.Combine(home, ".bashrc");
+            if (!File.Exists(bashrc) && File.Exists("/etc/skel/.bashrc"))
+            {
+                File.Copy("/etc/skel/.bashrc", bashrc, overwrite: false);
+            }
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            Console.Error.WriteLine($"[octopus-host] failed to seed shell profile files: {ex.Message}");
         }
     }
 

@@ -20,6 +20,12 @@ public enum FrameCompressionKind : byte
 public static class FrameCodec
 {
     public const int DefaultThreshold = 1024;
+    /// <summary>
+    /// The largest payload a compressed frame may carry once decompressed (16 MiB): what this build accepts and offers in
+    /// <see cref="TransportNegotiation.MaxPayloadBytes"/>. The compressed frame itself still has to fit in one
+    /// secure-channel message (<see cref="SecureChannel.MaxMessageLength"/>).
+    /// </summary>
+    public const int MaxDecompressedLength = 16 * 1024 * 1024;
     private const int HeaderBytes = 5; // 1 byte kind + 4 bytes uncompressed length
     private const int MinSavingsBytes = 32;
 
@@ -38,7 +44,8 @@ public static class FrameCodec
     /// <summary>
     /// Packs a frame header and payload into a rented buffer from <see cref="ArrayPool{T}.Shared"/>, optionally compressing
     /// the payload when <paramref name="compression"/> is enabled and compressing saves at least <see cref="MinSavingsBytes"/>.
-    /// The caller must return the rented array to <see cref="ArrayPool{T}.Shared"/>.
+    /// The caller must return the rented array to <see cref="ArrayPool{T}.Shared"/>. A frame that cannot fit in one
+    /// secure-channel message comes back raw and oversized; <see cref="TryPackPooled"/> refuses it instead.
     /// </summary>
     public static (byte[] Buffer, int Length) PackPooled(
         FrameHeader header,
@@ -46,29 +53,78 @@ public static class FrameCodec
         FrameCompressionKind compression = FrameCompressionKind.None,
         int threshold = DefaultThreshold)
     {
+        if (TryCompressPooled(header, payload, compression, threshold, SecureChannel.MaxMessageLength, out var compressed, out var compressedLength))
+        {
+            return (compressed, compressedLength);
+        }
+        return PackRaw(header, payload);
+    }
+
+    /// <summary>
+    /// Packs a frame like <see cref="PackPooled"/>, compressing only payloads of at most <paramref name="maxUncompressedLength"/>
+    /// bytes (what the receiver accepts after decompression, <see cref="TransportNegotiation.MaxPayloadBytes"/>). Returns
+    /// false, with nothing rented, when the frame fits in one secure-channel message neither raw nor compressed.
+    /// </summary>
+    public static bool TryPackPooled(
+        FrameHeader header,
+        ReadOnlySpan<byte> payload,
+        FrameCompressionKind compression,
+        int threshold,
+        int maxUncompressedLength,
+        out byte[] buffer,
+        out int length)
+    {
+        if (TryCompressPooled(header, payload, compression, threshold, maxUncompressedLength, out buffer, out length)) return true;
+        if (FrameHeader.Length + payload.Length > SecureChannel.MaxMessageLength)
+        {
+            buffer = [];
+            length = 0;
+            return false;
+        }
+        (buffer, length) = PackRaw(header, payload);
+        return true;
+    }
+
+    private static bool TryCompressPooled(
+        FrameHeader header,
+        ReadOnlySpan<byte> payload,
+        FrameCompressionKind compression,
+        int threshold,
+        int maxUncompressedLength,
+        out byte[] buffer,
+        out int length)
+    {
+        buffer = [];
+        length = 0;
         var shouldCompress = compression != FrameCompressionKind.None
             && payload.Length >= Math.Max(64, threshold)
+            && payload.Length <= Math.Min(maxUncompressedLength, MaxDecompressedLength)
             && !header.Flags.HasFlag(FrameFlags.Compressed)
             && header.Type is FrameType.Request or FrameType.Response or FrameType.Notification
                 or FrameType.Snapshot or FrameType.Output or FrameType.StreamData;
+        if (!shouldCompress) return false;
 
-        if (shouldCompress)
+        // Worth sending only when it saves bytes and the result still fits in one secure-channel message.
+        var room = Math.Min(payload.Length - HeaderBytes - MinSavingsBytes, SecureChannel.MaxMessageLength - FrameHeader.Length - HeaderBytes);
+        if (room <= 0) return false;
+        var candidate = ArrayPool<byte>.Shared.Rent(FrameHeader.Length + HeaderBytes + room);
+        if (!TryCompress(compression, payload, candidate.AsSpan(FrameHeader.Length + HeaderBytes, room), out var written))
         {
-            var maxCompressed = FrameHeader.Length + HeaderBytes + payload.Length;
-            var candidate = ArrayPool<byte>.Shared.Rent(maxCompressed);
-            var target = candidate.AsSpan(FrameHeader.Length + HeaderBytes, payload.Length - HeaderBytes - MinSavingsBytes);
-            if (TryCompress(compression, payload, target, out var written)
-                && FrameHeader.Length + HeaderBytes + written <= SecureChannel.MaxMessageLength)
-            {
-                var compressedHeader = header with { Flags = header.Flags | FrameFlags.Compressed };
-                compressedHeader.Write(candidate);
-                candidate[FrameHeader.Length] = (byte)compression;
-                BinaryPrimitives.WriteUInt32LittleEndian(candidate.AsSpan(FrameHeader.Length + 1, 4), (uint)payload.Length);
-                return (candidate, FrameHeader.Length + HeaderBytes + written);
-            }
             ArrayPool<byte>.Shared.Return(candidate);
+            return false;
         }
 
+        var compressedHeader = header with { Flags = header.Flags | FrameFlags.Compressed };
+        compressedHeader.Write(candidate);
+        candidate[FrameHeader.Length] = (byte)compression;
+        BinaryPrimitives.WriteUInt32LittleEndian(candidate.AsSpan(FrameHeader.Length + 1, 4), (uint)payload.Length);
+        buffer = candidate;
+        length = FrameHeader.Length + HeaderBytes + written;
+        return true;
+    }
+
+    private static (byte[] Buffer, int Length) PackRaw(FrameHeader header, ReadOnlySpan<byte> payload)
+    {
         var total = FrameHeader.Length + payload.Length;
         var buffer = ArrayPool<byte>.Shared.Rent(total);
         header.Write(buffer);
@@ -78,16 +134,21 @@ public static class FrameCodec
 
     /// <summary>
     /// Decompresses a payload marked with <see cref="FrameFlags.Compressed"/>. Throws <see cref="IOException"/> when the
-    /// header is malformed, the declared length exceeds <see cref="SecureChannel.MaxMessageLength"/>, or decompression fails.
+    /// header is malformed, the declared length exceeds <paramref name="maxLength"/>, or decompression fails.
     /// </summary>
-    public static byte[] Decompress(ReadOnlySpan<byte> payload)
+    /// <remarks>
+    /// The limit is deliberately the generous <see cref="MaxDecompressedLength"/> rather than what this side advertised:
+    /// earlier builds compress any payload whose result fits in one secure-channel message, so their answers of a few
+    /// megabytes arrive here too.
+    /// </remarks>
+    public static byte[] Decompress(ReadOnlySpan<byte> payload, int maxLength = MaxDecompressedLength)
     {
         if (payload.Length < HeaderBytes) throw new IOException("A compressed frame payload is too short.");
         var kind = (FrameCompressionKind)payload[0];
         var uncompressedLength = BinaryPrimitives.ReadUInt32LittleEndian(payload.Slice(1, 4));
-        if (uncompressedLength > SecureChannel.MaxMessageLength)
+        if (uncompressedLength > (uint)maxLength)
         {
-            throw new IOException($"A compressed frame declares {uncompressedLength} bytes, exceeding the {SecureChannel.MaxMessageLength} limit.");
+            throw new IOException($"A compressed frame declares {uncompressedLength} bytes, exceeding the {maxLength} limit.");
         }
         if (uncompressedLength == 0) return [];
 

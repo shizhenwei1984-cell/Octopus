@@ -177,6 +177,13 @@ public sealed class RemoteHostClient : IAsyncDisposable
     public bool SupportsWorkspaces =>
         _sharedCapabilities.Contains(RemoteMethods.CapabilityWorkspaces);
 
+    /// <summary>
+    /// The host makes branch workspaces for other computers' projects: repository identity, base commit, delegated
+    /// flag, fetch before options, <see cref="RemoveWorkspaceAsync"/> and <see cref="GetWorkspaceStatusAsync"/>.
+    /// </summary>
+    public bool SupportsWorkspacesV2 =>
+        _sharedCapabilities.Contains(RemoteMethods.CapabilityWorkspacesV2);
+
     /// <summary>The host takes pictures for its sessions (<see cref="RemoteMethods.FsUpload"/>).</summary>
     public bool SupportsUpload =>
         _sharedCapabilities.Contains(RemoteMethods.CapabilityUpload);
@@ -300,11 +307,105 @@ public sealed class RemoteHostClient : IAsyncDisposable
     public Task<WorkspaceOptionsMessage> GetWorkspaceOptionsAsync(string projectId, CancellationToken cancellationToken = default) =>
         CallAsync(RemoteMethods.WorkspaceOptions, new ProjectRefMessage { ProjectId = projectId }, RemoteJsonContext.Default.ProjectRefMessage, RemoteJsonContext.Default.WorkspaceOptionsMessage, cancellationToken);
 
+    /// <summary>Workspace options, after a <c>git fetch</c> on the host when <paramref name="fetch"/> (workspaces.v2).</summary>
+    public Task<WorkspaceOptionsMessage> GetWorkspaceOptionsAsync(string projectId, bool fetch, CancellationToken cancellationToken = default) =>
+        CallAsync(RemoteMethods.WorkspaceOptions, new WorkspaceOptionsRequestMessage { ProjectId = projectId, Fetch = fetch }, RemoteJsonContext.Default.WorkspaceOptionsRequestMessage, RemoteJsonContext.Default.WorkspaceOptionsMessage, cancellationToken);
+
+    public Task<RemoveWorkspaceResultMessage> RemoveWorkspaceAsync(RemoveWorkspaceMessage request, CancellationToken cancellationToken = default) =>
+        CallAsync(RemoteMethods.WorkspaceRemove, request, RemoteJsonContext.Default.RemoveWorkspaceMessage, RemoteJsonContext.Default.RemoveWorkspaceResultMessage, cancellationToken);
+
+    public Task<WorkspaceStatusMessage> GetWorkspaceStatusAsync(string projectId, string workspaceId, CancellationToken cancellationToken = default) =>
+        CallAsync(RemoteMethods.WorkspaceStatus, new WorkspaceRefMessage { ProjectId = projectId, WorkspaceId = workspaceId }, RemoteJsonContext.Default.WorkspaceRefMessage, RemoteJsonContext.Default.WorkspaceStatusMessage, cancellationToken);
+
+    /// <summary>Has the host clone a repository with its own credentials and add it as a project (workspaces.v2).</summary>
+    public Task<ProjectMessage> CloneRepositoryAsync(RepoCloneMessage request, CancellationToken cancellationToken = default) =>
+        CallAsync(RemoteMethods.RepoClone, request, RemoteJsonContext.Default.RepoCloneMessage, RemoteJsonContext.Default.ProjectMessage, cancellationToken);
+
+    /// <summary>The branch and tag tips of a project's repository on the host (workspaces.v2).</summary>
+    public async Task<IReadOnlyList<RepoRefMessage>> GetRepositoryRefsAsync(string projectId, CancellationToken cancellationToken = default) =>
+        (await CallAsync(RemoteMethods.RepoHaveRefs, new RepoRefsRequestMessage { ProjectId = projectId },
+            RemoteJsonContext.Default.RepoRefsRequestMessage, RemoteJsonContext.Default.RepoRefsMessage, cancellationToken).ConfigureAwait(false)).Refs;
+
+    /// <summary>
+    /// Streams the git bundle at <paramref name="bundlePath"/> to the host and returns its upload id, for
+    /// <see cref="ImportBundleAsync"/> on this connection (workspaces.v2, which implies the binary stream).
+    /// </summary>
+    public async Task<string> UploadBundleAsync(string bundlePath, IProgress<double>? progress = null, CancellationToken cancellationToken = default)
+    {
+        await using var file = new FileStream(bundlePath, FileMode.Open, FileAccess.Read, FileShare.Read, 81920, useAsync: true);
+        var size = file.Length;
+        if (size > RemoteMethods.BundleMaxBytes) throw new InvalidDataException($"The bundle has {size} bytes, more than the {RemoteMethods.BundleMaxBytes} bytes allowed.");
+        var channel = AllocateStreamChannel();
+        var window = new ClientStreamWindow();
+        _streamWindows[channel] = window;
+        try
+        {
+            await CallAsync(RemoteMethods.RepoBundleStream, new RepoBundleStreamMessage { Channel = channel, Size = size },
+                RemoteJsonContext.Default.RepoBundleStreamMessage, RemoteJsonContext.Default.Nothing, cancellationToken).ConfigureAwait(false);
+            var chunkSize = Math.Clamp(_connection.MaxChunkBytes, 16 * 1024, RemoteMethods.FilePieceBytes);
+            var buffer = new byte[chunkSize];
+            long offset = 0;
+            while (offset < size)
+            {
+                var read = await file.ReadAsync(buffer.AsMemory(0, (int)Math.Min(chunkSize, size - offset)), cancellationToken).ConfigureAwait(false);
+                if (read == 0) throw new IOException("The bundle file ended early.");
+                await window.WaitForCreditAsync((ulong)offset, read, cancellationToken).ConfigureAwait(false);
+                await _connection.SendDataAsync(FrameType.StreamData, channel, buffer.AsMemory(0, read), cancellationToken).ConfigureAwait(false);
+                offset += read;
+                progress?.Report((double)offset / size);
+            }
+            await _connection.SendDataAsync(FrameType.StreamEnd, channel, new byte[] { 0 }, cancellationToken).ConfigureAwait(false);
+            if (size == 0) progress?.Report(1);
+            var answer = await CallAsync(RemoteMethods.RepoBundleFinish, new ChannelMessage { Channel = channel },
+                RemoteJsonContext.Default.ChannelMessage, RemoteJsonContext.Default.RepoBundleUploadedMessage, cancellationToken).ConfigureAwait(false);
+            return answer.UploadId is { Length: > 0 } id ? id : throw new RemoteException(RemoteProtocol.InternalError, "The host did not name the bundle it received.");
+        }
+        finally
+        {
+            _streamWindows.TryRemove(channel, out _);
+        }
+    }
+
+    /// <summary>Fetches an uploaded bundle into a project of the host, or clones a new project from it (workspaces.v2).</summary>
+    public Task<RepoImportResultMessage> ImportBundleAsync(RepoImportBundleMessage request, CancellationToken cancellationToken = default) =>
+        CallAsync(RemoteMethods.RepoImportBundle, request, RemoteJsonContext.Default.RepoImportBundleMessage, RemoteJsonContext.Default.RepoImportResultMessage, cancellationToken);
+
+    /// <summary>Has the host bundle a branch workspace's commits this computer lacks (workspaces.v2).</summary>
+    public Task<WorkspaceExportMessage> ExportWorkspaceAsync(WorkspaceExportRequestMessage request, CancellationToken cancellationToken = default) =>
+        CallAsync(RemoteMethods.WorkspaceExport, request, RemoteJsonContext.Default.WorkspaceExportRequestMessage, RemoteJsonContext.Default.WorkspaceExportMessage, cancellationToken);
+
+    /// <summary>Streams a bundle made by <see cref="ExportWorkspaceAsync"/> into <paramref name="destination"/>; it can be read once.</summary>
+    public async Task<long> DownloadBundleAsync(string uploadId, Stream destination, IProgress<double>? progress = null, CancellationToken cancellationToken = default)
+    {
+        var reader = new ClientStreamReader(this);
+        var channel = AllocateStreamChannel();
+        _streamReaders[channel] = reader;
+        try
+        {
+            var ready = await CallAsync(RemoteMethods.RepoBundleRead, new RepoBundleReadMessage { UploadId = uploadId, Channel = channel },
+                RemoteJsonContext.Default.RepoBundleReadMessage, RemoteJsonContext.Default.ReadStreamReadyMessage, cancellationToken).ConfigureAwait(false);
+            return await reader.CopyToAsync(channel, destination, ready.Size, RemoteMethods.BundleMaxBytes, progress, cancellationToken).ConfigureAwait(false);
+        }
+        finally
+        {
+            _streamReaders.TryRemove(channel, out _);
+        }
+    }
+
     public Task<WorkspaceMessage> CreateWorkspaceAsync(CreateWorkspaceMessage request, CancellationToken cancellationToken = default) =>
         CallAsync(RemoteMethods.WorkspaceCreate, request, RemoteJsonContext.Default.CreateWorkspaceMessage, RemoteJsonContext.Default.WorkspaceMessage, cancellationToken);
 
-    public async Task<IReadOnlyList<AgentMessage>> ListAgentsAsync(CancellationToken cancellationToken = default) =>
-        (await CallAsync(RemoteMethods.AgentCatalog, new Nothing(), RemoteJsonContext.Default.Nothing, RemoteJsonContext.Default.AgentListMessage, cancellationToken).ConfigureAwait(false)).Agents;
+    public Task<IReadOnlyList<AgentMessage>> ListAgentsAsync(CancellationToken cancellationToken = default) =>
+        ListAgentsAsync(rescan: false, cancellationToken);
+
+    /// <summary>Lists the agents installed and enabled on the host; when <paramref name="rescan"/> is true, asks the host to re-scan before replying.</summary>
+    public async Task<IReadOnlyList<AgentMessage>> ListAgentsAsync(bool rescan, CancellationToken cancellationToken = default) =>
+        (await CallAsync(
+            RemoteMethods.AgentCatalog,
+            new AgentCatalogRequestMessage { Rescan = rescan },
+            RemoteJsonContext.Default.AgentCatalogRequestMessage,
+            RemoteJsonContext.Default.AgentListMessage,
+            cancellationToken).ConfigureAwait(false)).Agents;
 
     // ---- Bots (BotMessages.cs) ----
 

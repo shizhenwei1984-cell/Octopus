@@ -10,17 +10,64 @@ public sealed class UnixLoginEnvironment : ILoginEnvironment
 
     private readonly IShellResolver _shells;
     private readonly IProcessRunner _runner;
-    private readonly Lazy<Task<IReadOnlyDictionary<string, string>>> _cached;
+    private readonly Lock _gate = new();
+    private Task<IReadOnlyDictionary<string, string>>? _cached;
+    private Task<IReadOnlyDictionary<string, string>>? _refreshing;
 
     public UnixLoginEnvironment(IShellResolver shells, IProcessRunner runner)
     {
         _shells = shells;
         _runner = runner;
-        _cached = new Lazy<Task<IReadOnlyDictionary<string, string>>>(LoadAsync);
     }
 
-    public Task<IReadOnlyDictionary<string, string>> GetAsync(CancellationToken cancellationToken = default) =>
-        _cached.Value.WaitAsync(cancellationToken);
+    public Task<IReadOnlyDictionary<string, string>> GetAsync(CancellationToken cancellationToken = default)
+    {
+        Task<IReadOnlyDictionary<string, string>> task;
+        lock (_gate)
+        {
+            task = _cached ??= LoadAsync();
+        }
+        return task.WaitAsync(cancellationToken);
+    }
+
+    public Task<IReadOnlyDictionary<string, string>> RefreshAsync(CancellationToken cancellationToken = default)
+    {
+        Task<IReadOnlyDictionary<string, string>> task;
+        lock (_gate)
+        {
+            if (_refreshing is { } active)
+            {
+                task = active;
+            }
+            else
+            {
+                task = RefreshCoreAsync();
+                _refreshing = task;
+                _cached ??= task;
+            }
+        }
+        return task.WaitAsync(cancellationToken);
+    }
+
+    private async Task<IReadOnlyDictionary<string, string>> RefreshCoreAsync()
+    {
+        try
+        {
+            var fresh = await LoadAsync().ConfigureAwait(false);
+            lock (_gate)
+            {
+                _cached = Task.FromResult(fresh);
+            }
+            return fresh;
+        }
+        finally
+        {
+            lock (_gate)
+            {
+                _refreshing = null;
+            }
+        }
+    }
 
     private async Task<IReadOnlyDictionary<string, string>> LoadAsync()
     {

@@ -894,7 +894,7 @@ public sealed partial class SubagentPanelViewModel : ObservableObject, IDisposab
 
     private void OnSubagentServiceTick(object? sender, EventArgs e)
     {
-        if (_disposed || !HasTarget || _liveRun is not null) return;
+        if (_disposed || !IsMounted || !HasTarget || _liveRun is not null) return;
         SyncMetadataAndSiblings();
     }
 
@@ -937,7 +937,7 @@ public sealed partial class SubagentPanelViewModel : ObservableObject, IDisposab
 
     private void RebuildSiblings()
     {
-        Siblings.Clear();
+        var next = new List<SubagentSiblingItem>();
         var runningAny = false;
 
         if (_liveSiblings is { Count: > 0 })
@@ -945,7 +945,7 @@ public sealed partial class SubagentPanelViewModel : ObservableObject, IDisposab
             foreach (var run in _liveSiblings)
             {
                 if (run.IsRunning) runningAny = true;
-                Siblings.Add(new SubagentSiblingItem(
+                next.Add(new SubagentSiblingItem(
                     run.Id,
                     run.AgentType,
                     run.DisplayTitle,
@@ -974,7 +974,7 @@ public sealed partial class SubagentPanelViewModel : ObservableObject, IDisposab
                 var elapsed = SubagentCardViewModel.FormatElapsed((run.EndedAt ?? now) - run.StartedAt);
                 var tools = run.ToolCount > 0 ? AppLangResources.Format(AppLangResourceKind.SubagentToolCount, run.ToolCount) : "";
                 var meta = tools.Length > 0 ? $"{tools} · {elapsed}" : elapsed;
-                Siblings.Add(new SubagentSiblingItem(
+                next.Add(new SubagentSiblingItem(
                     run.Id,
                     run.Type,
                     string.IsNullOrWhiteSpace(run.Description) ? run.Type : run.Description!,
@@ -985,6 +985,30 @@ public sealed partial class SubagentPanelViewModel : ObservableObject, IDisposab
                     run,
                     OnSelectSibling));
             }
+        }
+
+        var unchanged = next.Count == Siblings.Count;
+        if (unchanged)
+        {
+            for (var i = 0; i < next.Count; i++)
+            {
+                var a = Siblings[i];
+                var b = next[i];
+                if (!string.Equals(a.Id, b.Id, StringComparison.Ordinal)
+                    || !string.Equals(a.Title, b.Title, StringComparison.Ordinal)
+                    || !string.Equals(a.Status, b.Status, StringComparison.Ordinal)
+                    || !string.Equals(a.MetaText, b.MetaText, StringComparison.Ordinal)
+                    || a.IsSelected != b.IsSelected)
+                {
+                    unchanged = false;
+                    break;
+                }
+            }
+        }
+        if (!unchanged)
+        {
+            Siblings.Clear();
+            foreach (var item in next) Siblings.Add(item);
         }
 
         HasRunningSibling = runningAny || IsRunning;

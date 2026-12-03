@@ -166,6 +166,9 @@ public interface ICollabCoordinator
     /// <summary>Lists installed agents eligible for delegation (with search aliases such as <c>agy</c> / <c>反重力</c>).</summary>
     IReadOnlyList<CollabAvailableAgentInfo> ListAvailableAgents();
 
+    /// <summary>Paired computers whose agents may be mentioned (their switch is on), with their agents.</summary>
+    IReadOnlyList<CollabDeviceInfo> ListDevices() => [];
+
     /// <summary>Lists direct child <see cref="ProjectItem"/>s spawned by <paramref name="parentItemId"/>, in any project (a delegate on another computer too).</summary>
     IReadOnlyList<ProjectItem> GetSpawnedChildren(string parentItemId);
 
@@ -1354,6 +1357,17 @@ public sealed class CollabCoordinator : ICollabCoordinator, ICollabToolHandler, 
         return result;
     }
 
+    /// <summary>
+    /// Paired computers whose agents may be mentioned and delegated to: their switch is on here (design/27 D1). Not
+    /// gated by <see cref="CollabSettings.AllowRemoteHosts"/>, which governs sessions of remote projects only.
+    /// </summary>
+    public IReadOnlyList<CollabDeviceInfo> ListDevices()
+    {
+        var collab = _settings.Current.Agents.Collab;
+        if (!collab.Enabled || _remoteHostsFactory?.Invoke() is not { } remotes) return [];
+        return [.. remotes.ListDevices().Where(d => collab.IsDeviceMentionable(d.DeviceId))];
+    }
+
     private ICollabRemoteHosts? RemoteHosts =>
         _settings.Current.Agents.Collab.AllowRemoteHosts ? _remoteHostsFactory?.Invoke() : null;
 
@@ -1432,6 +1446,17 @@ public sealed class CollabCoordinator : ICollabCoordinator, ICollabToolHandler, 
                 }
                 sb.AppendLine(" />");
             }
+            else if (m.Kind == CollabMentionKinds.DeviceAgent
+                     && CollabMentionKinds.TryParseDeviceAgent(m.TargetId, out var deviceHost, out var deviceAgent))
+            {
+                var deviceName = _remoteHostsFactory?.Invoke()?.HostName(deviceHost) ?? deviceHost;
+                sb.Append("  <device-agent order=\"").Append(++order)
+                  .Append("\" device_id=\"").Append(EscapeXml(deviceHost))
+                  .Append("\" device=\"").Append(EscapeXml(deviceName))
+                  .Append("\" agent=\"").Append(EscapeXml(deviceAgent))
+                  .Append("\" label=\"").Append(EscapeXml(m.DisplayLabel))
+                  .AppendLine("\" action=\"delegate\" />");
+            }
             else if (m.Kind == "agent")
             {
                 sb.Append("  <agent order=\"").Append(++order)
@@ -1445,6 +1470,10 @@ public sealed class CollabCoordinator : ICollabCoordinator, ICollabToolHandler, 
             sb.AppendLine("  <!-- The user addressed these participants inline (each label appears verbatim in the message). Give each the part the sentence assigns to it, dispatch them in parallel, then await_events for their results. -->");
         }
         sb.AppendLine("  <!-- Use octopus-collab MCP tools: send_message(target_session_id, ...) or read_session(target_session_id) for <session>, and delegate_task(target, goal) for <agent>. -->");
+        if (mentions.Any(m => m.Kind == CollabMentionKinds.DeviceAgent))
+        {
+            sb.AppendLine("  <!-- For <device-agent>, call delegate_task(target=<agent>, device=<device_id>, goal): it runs on that computer in a new git worktree of this project. -->");
+        }
         sb.Append("</octopus-mentions>");
         return sb.ToString();
     }
@@ -1664,6 +1693,24 @@ public sealed class CollabCoordinator : ICollabCoordinator, ICollabToolHandler, 
         var callerActiveTurn = ReadCallerActiveTurn(callerItemId);
         var callerTerminal = _terminalSessions?.Find(callerItemId);
         var callerTerminalLinkId = callerTerminal?.CurrentLinkId;
+
+        // An agent of another computer, in a new branch workspace of the caller's project there (design/27 §7.4).
+        if (!string.IsNullOrWhiteSpace(request.Device))
+        {
+            if (batchId is not null)
+            {
+                return ToolError("batch_id is not supported for delegations to other computers; delegate locally within the batch.");
+            }
+            if (!string.IsNullOrWhiteSpace(request.Account))
+            {
+                return ToolError("Account selection applies to agents started on this computer; another computer uses its own accounts.");
+            }
+            if (!string.IsNullOrWhiteSpace(request.ProjectId))
+            {
+                return ToolError("Pass either 'device' (a branch workspace of your project on that computer) or 'project_id' (a remote project), not both.");
+            }
+            return await DelegateToDeviceAsync(callerItemId, request.Device.Trim(), target, request, callerActiveTurn, callerTerminalLinkId, ct).ConfigureAwait(false);
+        }
 
         // Case 1: Target matches an existing visible session id -> route directly into that session.
         if (_index.FindItem(target) is { } existingItem && IsPeerVisible(callerItemId, existingItem.Id))
@@ -6275,19 +6322,24 @@ public sealed class CollabCoordinator : ICollabCoordinator, ICollabToolHandler, 
         CollabDelegateRequest request,
         CollabTurnRef? callerActiveTurn,
         string? callerTerminalLinkId,
-        CancellationToken ct)
+        CancellationToken ct,
+        DeviceDelegation? device = null)
     {
         var goal = request.Goal;
-        var remotes = RemoteHosts;
+        // A device delegation has its own switch (checked by the caller); a remote project needs remote hosts on.
+        var remotes = device is null ? RemoteHosts : _remoteHostsFactory?.Invoke();
         if (remotes is null)
         {
             return ToolError("Delegating to other computers is turned off in Octopus settings (Agents → collaboration).");
         }
-        var hostId = project.RemoteHost!;
+        var hostId = device?.HostId ?? project.RemoteHost!;
         var hostName = remotes.HostName(hostId);
+        var remoteProjectId = device?.Workspace.Device!.RemoteProjectId ?? project.RemoteId!;
+        var workingDirectory = device?.Workspace.Path ?? project.Path;
+        var isolationKey = device is null ? "shared" : "worktree";
         // The host has no plan mode or collab worktrees over the wire yet; refuse rather than silently widen access.
-        var requestedIsolation = ParseIsolation(request.Isolation);
-        if (requestedIsolation is { } wanted && !_policy.AllowsRemoteIsolation(wanted))
+        var requestedIsolation = device is null ? ParseIsolation(request.Isolation) : CollabIsolationMode.Worktree;
+        if (device is null && requestedIsolation is { } wanted && !_policy.AllowsRemoteIsolation(wanted))
         {
             return ToolError($"Isolation '{IsolationToKey(wanted)}' cannot be enforced on {hostName}; omit isolation there, or delegate locally to use it.");
         }
@@ -6330,6 +6382,11 @@ public sealed class CollabCoordinator : ICollabCoordinator, ICollabToolHandler, 
         var title = request.Title?.Trim();
         if (string.IsNullOrWhiteSpace(title)) title = $"{definition.Name} · {TruncateTitle(goal, 28)}";
         var callerLabel = FormatCallerLabel(callerItem);
+        if (device is not null)
+        {
+            goal += $"\n\n(You run on {hostName}, in the git worktree {workingDirectory} on branch {device.Workspace.Branch}, "
+                + $"made from {ShortSha(device.BaseCommit)} of the caller's checkout. Commit your work on that branch; nothing is merged automatically.)";
+        }
         var prompt = CollabEnvelope.Delegation(taskId, threadId, callerLabel, goal, request.ContextFiles, fromDevice: LocalDeviceName, deliveryId: initialDeliveryId);
 
         ItemMessage created;
@@ -6337,7 +6394,9 @@ public sealed class CollabCoordinator : ICollabCoordinator, ICollabToolHandler, 
         {
             created = await host.CreateItemAsync(new CreateItemMessage
             {
-                ProjectId = project.RemoteId!,
+                ProjectId = remoteProjectId,
+                WorkspaceId = device?.Workspace.Device!.RemoteWorkspaceId,
+                TunnelProvider = device?.TunnelProvider,
                 Kind = ItemKinds.Agent,
                 AgentId = definition.Id,
                 Model = request.Model,
@@ -6361,7 +6420,8 @@ public sealed class CollabCoordinator : ICollabCoordinator, ICollabToolHandler, 
             if (_index.FindItem(created.Id) is { } mirrored)
             {
                 mirrored.ParentItemId = callerItemId;
-                mirrored.CollabIsolation = "shared";
+                mirrored.CollabIsolation = isolationKey;
+                if (device is not null) mirrored.WorkspaceId = device.Workspace.Id;
                 if (mirrored.Surface is null) mirrored.Surface = SurfaceOf(created.Surface);
             }
             else
@@ -6374,9 +6434,12 @@ public sealed class CollabCoordinator : ICollabCoordinator, ICollabToolHandler, 
                     Title = title,
                     Surface = SurfaceOf(created.Surface),
                     ParentItemId = callerItemId,
-                    CollabIsolation = "shared",
+                    CollabIsolation = isolationKey,
+                    WorkspaceId = device?.Workspace.Id,
+                    WorkingDirectory = device?.Workspace.Path,
                     Launch = new AgentLaunchOptions
                     {
+                        BackendRef = device?.BackendRef,
                         Model = created.Model,
                         Effort = created.Effort,
                         CollabThreadId = threadId,
@@ -6422,7 +6485,9 @@ public sealed class CollabCoordinator : ICollabCoordinator, ICollabToolHandler, 
                 TargetAgentId = definition.Id,
                 Title = title,
                 Goal = goal,
-                Isolation = CollabIsolationMode.Shared,
+                Isolation = device is null ? CollabIsolationMode.Shared : CollabIsolationMode.Worktree,
+                // The worktree is on that computer: its branch is recorded, its path is not one to audit here.
+                WorktreeBranch = device?.Workspace.Branch,
                 ThreadId = threadId,
                 DeliveryId = initialDeliveryId,
                 Status = CollabTaskStatus.Running,
@@ -6450,7 +6515,7 @@ public sealed class CollabCoordinator : ICollabCoordinator, ICollabToolHandler, 
         var followed = await _remoteProvider.FollowAsync(
             host,
             hostName,
-            project,
+            device is null ? project : new Project { Id = project.Id, Name = project.Name, Path = workingDirectory },
             created.Id,
             definition.Id,
             title,
@@ -6482,9 +6547,9 @@ public sealed class CollabCoordinator : ICollabCoordinator, ICollabToolHandler, 
             ["agent_id"] = definition.Id,
             ["title"] = title,
             ["surface"] = "gui",
-            ["isolation"] = "shared",
+            ["isolation"] = isolationKey,
             ["host"] = hostName,
-            ["working_directory"] = project.Path,
+            ["working_directory"] = workingDirectory,
             ["status"] = followed ? "running" : "failed",
             // The host cannot enforce confinement over the wire; this is a best-effort remote delegation.
             ["isolation_enforced"] = false,
@@ -6493,11 +6558,96 @@ public sealed class CollabCoordinator : ICollabCoordinator, ICollabToolHandler, 
         {
             response["guarantees"] = new JsonArray([.. confirmedGuarantees.Select(g => (JsonNode)JsonValue.Create(g.Trim().ToLowerInvariant()))]);
         }
-        if (requestedIsolation is null && _settings.Current.Agents.Collab.DefaultIsolation != CollabIsolationMode.Shared)
+        if (device is not null)
+        {
+            response["device_id"] = hostId;
+            response["worktree_branch"] = device.Workspace.Branch;
+            response["base_commit"] = device.BaseCommit;
+            response["note"] = $"The work stays on {hostName} in branch {device.Workspace.Branch}; the user brings it here with "
+                + "\"Fetch to This Computer\" on that workspace in the sidebar. Nothing is merged automatically.";
+        }
+        else if (requestedIsolation is null && _settings.Current.Agents.Collab.DefaultIsolation != CollabIsolationMode.Shared)
         {
             response["note"] = $"Your default isolation does not apply on {hostName}; the delegate works directly in {project.Path} there.";
         }
         return ToolOk(response);
+    }
+
+    /// <summary>A branch workspace of the caller's project made on another computer for one delegate.</summary>
+    private sealed record DeviceDelegation(string HostId, ProjectWorkspace Workspace, string BaseCommit, LlmTunnelProviderMessage? TunnelProvider, string? BackendRef);
+
+    private static string ShortSha(string sha) => sha.Length > 10 ? sha[..10] : sha;
+
+    /// <summary>
+    /// Starts an agent of another computer for the caller (design/27 §7.4): checks the device's switch and that it is
+    /// online with that agent, makes a branch workspace of the caller's project there from the HEAD of the caller's own
+    /// checkout (sending the commits it lacks), then follows the agent there like any remote delegate.
+    /// </summary>
+    private async Task<JsonObject> DelegateToDeviceAsync(
+        string callerItemId,
+        string deviceId,
+        string target,
+        CollabDelegateRequest request,
+        CollabTurnRef? callerActiveTurn,
+        string? callerTerminalLinkId,
+        CancellationToken ct)
+    {
+        if (_remoteHostsFactory?.Invoke() is not { } remotes)
+        {
+            return ToolError("Other computers are not available in this build of Octopus.");
+        }
+        var device = ListDevices().FirstOrDefault(d => string.Equals(d.DeviceId, deviceId, StringComparison.Ordinal)
+                                                       || string.Equals(d.Name, deviceId, StringComparison.OrdinalIgnoreCase));
+        if (device is null)
+        {
+            return ToolError($"'{deviceId}' is not a computer you may delegate to. Call list_peers for 'devices'; the user turns a computer on in Settings → Agents → collaboration.");
+        }
+        if (!device.Online)
+        {
+            return ToolError($"{device.Name} is offline right now.");
+        }
+        var isolation = ParseIsolation(request.Isolation);
+        if (isolation is { } asked && asked != CollabIsolationMode.Worktree)
+        {
+            return ToolError($"A delegate on {device.Name} always works in its own git worktree there; omit isolation or pass 'worktree'.");
+        }
+        // The device's own agent ids; aliases of this computer (agy, 反重力) name the same agents.
+        var wanted = ResolveAgentAlias(target) ?? target.Trim();
+        var agent = device.Agents.FirstOrDefault(a => string.Equals(a.AgentId, wanted, StringComparison.OrdinalIgnoreCase))
+                    ?? device.Agents.FirstOrDefault(a => string.Equals(a.Name, target.Trim(), StringComparison.OrdinalIgnoreCase));
+        if (agent is null)
+        {
+            var offered = device.Agents.Count == 0 ? "none reported yet" : string.Join(", ", device.Agents.Select(a => a.AgentId));
+            return ToolError($"{device.Name} does not offer '{target}' (it offers: {offered}).");
+        }
+        var project = _index.FindProjectOf(callerItemId);
+        var callerItem = _index.FindItem(callerItemId);
+        if (project is null || callerItem is null || !ProjectLocation.IsOnThisComputer(project))
+        {
+            return ToolError("Delegating to another computer starts from a project on this computer; your session is not in one.");
+        }
+        var callerWorkspace = ExecutionTargets.FindWorkspace(project, callerItem.WorkspaceId);
+        if (callerWorkspace?.IsOnOtherDevice() == true)
+        {
+            return ToolError("Your session already runs on another computer; delegate from there, or from a session on this computer.");
+        }
+        var baseDirectory = callerWorkspace?.Path ?? callerItem.WorkingDirectory ?? project.Path;
+        var branch = $"collab/{agent.AgentId.ToLowerInvariant()}-{Guid.NewGuid().ToString("N")[..4]}";
+
+        CollabDeviceWorkspace prepared;
+        try
+        {
+            prepared = await remotes.PrepareDeviceWorkspaceAsync(project, device.DeviceId, agent.AgentId, branch, baseDirectory, ct).ConfigureAwait(false);
+        }
+        catch (Exception e) when (e is not OperationCanceledException)
+        {
+            return ToolError($"Could not prepare a branch workspace on {device.Name}: {e.Message}");
+        }
+        // The follow-up only needs the agent's id and name; it may be one this computer does not have.
+        var definition = _catalog.Find(agent.AgentId) ?? new AgentDefinition { Id = agent.AgentId, Name = agent.Name };
+        return await DelegateToRemoteAsync(
+            callerItemId, project, definition, request, callerActiveTurn, callerTerminalLinkId, ct,
+            new DeviceDelegation(device.DeviceId, prepared.Workspace, prepared.BaseCommit, prepared.TunnelProvider, prepared.BackendRef)).ConfigureAwait(false);
     }
 
     /* ==================== Cancellation, Terminal Lifecycle & Aborted Turns ==================== */

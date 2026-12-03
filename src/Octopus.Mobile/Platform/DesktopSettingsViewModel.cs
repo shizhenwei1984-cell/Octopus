@@ -216,7 +216,7 @@ public sealed partial class DesktopSettingsViewModel : ObservableObject, IDispos
     private void Back() => _navigator.Back();
 
     [RelayCommand]
-    private Task RefreshAsync() => LoadAsync();
+    private Task RefreshAsync() => LoadAsync(rescanAgents: true);
 
     [RelayCommand]
     private void SmallerDesktopFont() => DesktopTerminalFontSize = Math.Max(8, DesktopTerminalFontSize - 1);
@@ -250,7 +250,7 @@ public sealed partial class DesktopSettingsViewModel : ObservableObject, IDispos
         }
     }
 
-    public async Task LoadAsync()
+    public async Task LoadAsync(bool rescanAgents = false)
     {
         if (_disposed || SelectedHost is not { } host || IsLoading) return;
         IsLoading = true;
@@ -258,6 +258,11 @@ public sealed partial class DesktopSettingsViewModel : ObservableObject, IDispos
         OnPropertyChanged(nameof(HasError));
         try
         {
+            if (rescanAgents)
+            {
+                await _workspace.RefreshAgentsAsync(host, rescan: true);
+                if (_disposed) return;
+            }
             var snapshot = await _workspace.GetHostSettingsAsync(host);
             if (_disposed) return;
             ApplySnapshot(snapshot);

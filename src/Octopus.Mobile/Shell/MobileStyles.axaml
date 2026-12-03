@@ -290,7 +290,7 @@
                                                   IsVisible="{Binding Leading, RelativeSource={RelativeSource TemplatedParent}, Converter={x:Static ObjectConverters.IsNotNull}}" />
                             </StackPanel>
                             <arc:ArcContentSwap Name="PART_Title"
-                                                Mode="BlurSwap"
+                                                Mode="Crossfade"
                                                 Content="{TemplateBinding Title}"
                                                 HorizontalContentAlignment="Center"
                                                 VerticalAlignment="Center"
@@ -315,7 +315,7 @@
                                 ClipToBounds="True"
                                 IsHitTestVisible="False">
                             <arc:ArcContentSwap Name="PART_LargeTitle"
-                                                Mode="BlurSwap"
+                                                Mode="Crossfade"
                                                 Content="{TemplateBinding Title}"
                                                 Margin="8,0"
                                                 HorizontalContentAlignment="Left"
@@ -423,5 +423,19 @@
         <Setter Property="BorderBrush" Value="{arc:ArcDesignTokenResource Foreground}" />
         <Setter Property="Foreground" Value="{arc:ArcDesignTokenResource Background}" />
         <Setter Property="FontWeight" Value="SemiBold" />
+    </Style>
+
+    <!-- Shared rotating disclosure chevron for in-place expand/collapse controls (ChevronDown: 0deg collapsed -> 180deg expanded). -->
+    <Style Selector="arc|ArcGlyph.disclosure-chevron">
+        <Setter Property="RenderTransform" Value="rotate(0deg)" />
+        <Setter Property="RenderTransformOrigin" Value="50%,50%" />
+        <Setter Property="Transitions">
+            <Transitions>
+                <TransformOperationsTransition Property="RenderTransform" Duration="0:0:0.16" Easing="CubicEaseOut" />
+            </Transitions>
+        </Setter>
+    </Style>
+    <Style Selector="arc|ArcGlyph.disclosure-chevron.expanded">
+        <Setter Property="RenderTransform" Value="rotate(180deg)" />
     </Style>
 </Styles>

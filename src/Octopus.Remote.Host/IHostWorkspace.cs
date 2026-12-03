@@ -34,10 +34,35 @@ public interface IHostWorkspace
     Task RenameItemAsync(string itemId, string? title);
     /// <summary>Returns git branches and optional GitHub issues/PRs available for creating a branch workspace in a project.</summary>
     Task<WorkspaceOptionsMessage> GetWorkspaceOptionsAsync(string projectId) => Task.FromResult(new WorkspaceOptionsMessage());
+    /// <summary>As <see cref="GetWorkspaceOptionsAsync(string)"/>, optionally fetching first (workspaces.v2).</summary>
+    Task<WorkspaceOptionsMessage> GetWorkspaceOptionsAsync(WorkspaceOptionsRequestMessage request) => GetWorkspaceOptionsAsync(request.ProjectId);
+    /// <summary>Removes a branch workspace after this host's own checks; without force, kept when it holds work or runs sessions.</summary>
+    Task<RemoveWorkspaceResultMessage> RemoveWorkspaceAsync(RemoveWorkspaceMessage request) =>
+        throw new RemoteException(RemoteProtocol.MethodNotFound, "Removing branch workspaces is not supported by this host.");
+    /// <summary>The git state of one branch workspace.</summary>
+    Task<WorkspaceStatusMessage> GetWorkspaceStatusAsync(WorkspaceRefMessage request) =>
+        throw new RemoteException(RemoteProtocol.MethodNotFound, "Workspace status is not supported by this host.");
+    /// <summary>Clones a repository with this computer's credentials into its repository folder and adds it as a project.</summary>
+    Task<ProjectMessage> CloneRepositoryAsync(RepoCloneMessage request) =>
+        throw new RemoteException(RemoteProtocol.MethodNotFound, "Cloning repositories is not supported by this host.");
+    /// <summary>The branch and tag tips of a project's repository.</summary>
+    Task<RepoRefsMessage> GetRepositoryRefsAsync(RepoRefsRequestMessage request) =>
+        throw new RemoteException(RemoteProtocol.MethodNotFound, "Repository refs are not supported by this host.");
+    /// <summary>Fetches the bundle at <paramref name="bundlePath"/> into a project, or clones a new project from it.</summary>
+    Task<RepoImportResultMessage> ImportBundleAsync(RepoImportBundleMessage request, string bundlePath) =>
+        throw new RemoteException(RemoteProtocol.MethodNotFound, "Importing bundles is not supported by this host.");
+    /// <summary>
+    /// Bundles a branch workspace's commits the client lacks into <c>BundlePath</c> (null when it has them all),
+    /// committing uncommitted work first when asked.
+    /// </summary>
+    Task<(WorkspaceExportMessage Result, string? BundlePath)> ExportWorkspaceAsync(WorkspaceExportRequestMessage request) =>
+        throw new RemoteException(RemoteProtocol.MethodNotFound, "Exporting branch workspaces is not supported by this host.");
     /// <summary>Creates an isolated git worktree workspace under <c>~/.octopus/workspaces/&lt;project&gt;/&lt;branch&gt;</c> on this host.</summary>
     Task<WorkspaceMessage> CreateWorkspaceAsync(CreateWorkspaceMessage request) =>
         throw new RemoteException(RemoteProtocol.MethodNotFound, "Branch workspaces are not supported by this host.");
     Task<IReadOnlyList<AgentMessage>> ListAgentsAsync();
+    /// <summary>Lists installed and enabled agents; when <paramref name="rescan"/> is true, re-scans installed agents on the host first.</summary>
+    Task<IReadOnlyList<AgentMessage>> ListAgentsAsync(bool rescan, CancellationToken cancellationToken = default) => ListAgentsAsync();
 
     /// <summary>
     /// Shows an item's terminal to a device: starts its program when it does not run yet (in a terminal of the given

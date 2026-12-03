@@ -29,7 +29,9 @@ public partial class ConversationPage : Page, IClosablePage
     private const double TargetRise = 72;
 
     private readonly ConversationViewModel _viewModel;
+    private readonly Control[] _overlayOrder;
     private readonly LongPress _timelineLongPress;
+    private bool _composerSettingsMounted;
     private bool _pinnedToBottom = true;
     private bool _scrollQueued;
     private bool _pointerPressedInTimeline;
@@ -41,6 +43,10 @@ public partial class ConversationPage : Page, IClosablePage
     {
         _viewModel = viewModel;
         InitializeComponent();
+        // Detach hidden overlay sheets (preserving XAML NameScope for FindControl/tests) before DataContext
+        // propagates so entering a conversation pays zero template/layout cost for closed sheets.
+        _overlayOrder = [VoiceOverlay, ComposerSettingsSheet, SelectTextSheet, ExpandedComposerSheet, OptionSheet];
+        OverlayStagingHost.Children.Clear();
         // Every Markdown image in the conversation (replies and tool images) shows as a thumbnail, decoded at that size;
         // tapping one opens StreamMark's viewer with the full picture.
         StreamMark.Avalonia.Extensions.MarkdownServices.SetImageMaxSize(this, new Size(ConversationImageSegment.ThumbnailMaxWidth, ConversationImageSegment.ThumbnailMaxHeight));
@@ -54,10 +60,12 @@ public partial class ConversationPage : Page, IClosablePage
         viewModel.TimelineChanged += OnTimelineChanged;
         viewModel.ScrollToBottomRequested += ScrollToBottomOnEntry;
         viewModel.PropertyChanged += OnViewModelPropertyChanged;
+        viewModel.Voice.PropertyChanged += OnVoicePropertyChanged;
         EffortSlider.ValueFormatter = FormatEffortSliderValue;
-        SyncEffortSliderMarks();
+        SyncLazyOverlays();
         ScrollToBottomButton.Click += OnScrollToBottomClick;
         SelectTextCopyAllButton.Click += OnSelectTextCopyAllClick;
+        SelectTextQuoteButton.Click += OnSelectTextQuoteClick;
         TimelineScroll.ScrollChanged += OnTimelineScrollChanged;
         TimelineScroll.AddHandler(PointerPressedEvent, OnTimelinePointerPressed, RoutingStrategies.Tunnel, handledEventsToo: true);
         TimelineScroll.AddHandler(PointerReleasedEvent, OnTimelinePointerReleased, RoutingStrategies.Tunnel, handledEventsToo: true);
@@ -108,8 +116,10 @@ public partial class ConversationPage : Page, IClosablePage
         _viewModel.TimelineChanged -= OnTimelineChanged;
         _viewModel.ScrollToBottomRequested -= ScrollToBottomOnEntry;
         _viewModel.PropertyChanged -= OnViewModelPropertyChanged;
+        _viewModel.Voice.PropertyChanged -= OnVoicePropertyChanged;
         ScrollToBottomButton.Click -= OnScrollToBottomClick;
         SelectTextCopyAllButton.Click -= OnSelectTextCopyAllClick;
+        SelectTextQuoteButton.Click -= OnSelectTextQuoteClick;
         TimelineScroll.ScrollChanged -= OnTimelineScrollChanged;
         TimelineScroll.RemoveHandler(PointerPressedEvent, OnTimelinePointerPressed);
         TimelineScroll.RemoveHandler(PointerReleasedEvent, OnTimelinePointerReleased);
@@ -163,16 +173,46 @@ public partial class ConversationPage : Page, IClosablePage
         if (_viewModel.IsPromptWrappedMultiline != wrapped) _viewModel.IsPromptWrappedMultiline = wrapped;
     }
 
+    private void SyncLazyOverlays()
+    {
+        if (_viewModel.Voice.IsRecording) LazyOverlay.EnsureMounted(ActiveOverlayHost, VoiceOverlay, _overlayOrder);
+        if (_viewModel.IsComposerSettingsOpen) MountComposerSettingsSheet();
+        if (_viewModel.IsExpandedComposerOpen) LazyOverlay.EnsureMounted(ActiveOverlayHost, ExpandedComposerSheet, _overlayOrder);
+    }
+
+    private void MountComposerSettingsSheet()
+    {
+        if (LazyOverlay.EnsureMounted(ActiveOverlayHost, ComposerSettingsSheet, _overlayOrder))
+        {
+            _composerSettingsMounted = true;
+            SyncEffortSliderMarks();
+        }
+    }
+
+    private void OnVoicePropertyChanged(object? sender, PropertyChangedEventArgs e)
+    {
+        if (e.PropertyName == nameof(VoiceComposerViewModel.IsRecording) && _viewModel.Voice.IsRecording)
+        {
+            LazyOverlay.EnsureMounted(ActiveOverlayHost, VoiceOverlay, _overlayOrder);
+        }
+    }
+
     private void OnViewModelPropertyChanged(object? sender, PropertyChangedEventArgs e)
     {
+        if (e.PropertyName == nameof(ConversationViewModel.IsComposerSettingsOpen) && _viewModel.IsComposerSettingsOpen)
+        {
+            MountComposerSettingsSheet();
+            return;
+        }
         if (e.PropertyName != nameof(ConversationViewModel.IsExpandedComposerOpen) || !_viewModel.IsExpandedComposerOpen) return;
 
-        // Flush any uncommitted text from the inline composer before focusing the expanded sheet.
+        // Flush any uncommitted text from the inline composer before mounting and focusing the expanded sheet.
         var currentText = PromptField.Text ?? _viewModel.PromptText;
         if (!string.Equals(_viewModel.PromptText, currentText, StringComparison.Ordinal))
         {
             _viewModel.PromptText = currentText;
         }
+        LazyOverlay.EnsureMounted(ActiveOverlayHost, ExpandedComposerSheet, _overlayOrder);
         if (!string.Equals(ExpandedPromptField.Text, _viewModel.PromptText, StringComparison.Ordinal))
         {
             ExpandedPromptField.Text = _viewModel.PromptText;
@@ -201,7 +241,22 @@ public partial class ConversationPage : Page, IClosablePage
 
     private void SyncEffortSliderMarks()
     {
+        if (!_composerSettingsMounted) return;
         var efforts = _viewModel.Composer.Efforts;
+        if (EffortSlider.Marks.Count == efforts.Count)
+        {
+            var unchanged = true;
+            for (var i = 0; i < efforts.Count; i++)
+            {
+                if (Math.Abs(EffortSlider.Marks[i].Value - i) > 0.001
+                    || !string.Equals(EffortSlider.Marks[i].Label, efforts[i].Label, StringComparison.Ordinal))
+                {
+                    unchanged = false;
+                    break;
+                }
+            }
+            if (unchanged) return;
+        }
         EffortSlider.Marks.Clear();
         for (var i = 0; i < efforts.Count; i++)
         {
@@ -212,6 +267,7 @@ public partial class ConversationPage : Page, IClosablePage
     // ActionSheets take their rows as controls, not from an ItemsSource.
     private void OnOptionPickerRequested(ConversationOptionKind kind, string title, IReadOnlyList<ConversationOption> options, string? current)
     {
+        LazyOverlay.EnsureMounted(ActiveOverlayHost, OptionSheet, _overlayOrder);
         OptionSheet.Title = title;
         OptionSheet.Actions.Clear();
         foreach (var option in options)
@@ -255,7 +311,11 @@ public partial class ConversationPage : Page, IClosablePage
                 Command = _viewModel.Voice.ToggleVoiceModeCommand,
             });
         }
-        if (OptionSheet.Actions.Count > 0) OptionSheet.IsOpen = true;
+        if (OptionSheet.Actions.Count > 0)
+        {
+            LazyOverlay.EnsureMounted(ActiveOverlayHost, OptionSheet, _overlayOrder);
+            OptionSheet.IsOpen = true;
+        }
     }
 
     private void OnTimelinePointerPressed(object? sender, PointerPressedEventArgs e) => _pointerPressedInTimeline = true;
@@ -274,6 +334,7 @@ public partial class ConversationPage : Page, IClosablePage
 
     internal void ShowMessageActionsPopup(string text)
     {
+        LazyOverlay.EnsureMounted(ActiveOverlayHost, OptionSheet, _overlayOrder);
         MobileHost.Haptic(Voice.HapticKind.Light);
         OptionSheet.Title = MobileLangResources.Get(MobileLangResourceKind.ConversationMessageActions);
         OptionSheet.Actions.Clear();
@@ -284,16 +345,35 @@ public partial class ConversationPage : Page, IClosablePage
         });
         OptionSheet.Actions.Add(new ActionSheetItem
         {
+            Content = MobileLangResources.Get(MobileLangResourceKind.ConversationQuote),
+            Command = new RelayCommand(() => QuoteIntoComposer(text)),
+        });
+        OptionSheet.Actions.Add(new ActionSheetItem
+        {
             Content = MobileLangResources.Get(MobileLangResourceKind.ConversationSelectText),
             Command = new RelayCommand(() => OpenSelectTextSheet(text)),
         });
         OptionSheet.IsOpen = true;
     }
 
+    private void QuoteIntoComposer(string? text)
+    {
+        _viewModel.AddQuote(text);
+        SelectTextSheet.IsOpen = false;
+    }
+
     private void OpenSelectTextSheet(string text)
     {
+        LazyOverlay.EnsureMounted(ActiveOverlayHost, SelectTextSheet, _overlayOrder);
         SelectTextField.Text = text;
         SelectTextSheet.IsOpen = true;
+    }
+
+    /// <summary>Quotes what is selected in the sheet, or the whole text when nothing is.</summary>
+    private void OnSelectTextQuoteClick(object? sender, RoutedEventArgs e)
+    {
+        var selected = SelectTextField.SelectedText;
+        QuoteIntoComposer(string.IsNullOrWhiteSpace(selected) ? SelectTextField.Text : selected);
     }
 
     private void OnSelectTextCopyAllClick(object? sender, RoutedEventArgs e)

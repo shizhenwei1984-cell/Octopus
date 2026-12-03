@@ -163,8 +163,8 @@ public sealed class TerminalControl : Decorator
     public TerminalControl()
     {
         _view.GlyphProviders.Add(RecordCircleGlyph.Instance);
-        _inlineImagesBelow = new TerminalInlineImageLayer(TerminalLayerPlacement.BelowText, () => _session?.InlineImages, () => EnableInlineImages);
-        _inlineImagesAbove = new TerminalInlineImageLayer(TerminalLayerPlacement.AboveText, () => _session?.InlineImages, () => EnableInlineImages);
+        _inlineImagesBelow = new TerminalInlineImageLayer(TerminalLayerPlacement.BelowText, () => _session?.InlineImages, () => EnableInlineImages, InvalidateViewIfOnScreen);
+        _inlineImagesAbove = new TerminalInlineImageLayer(TerminalLayerPlacement.AboveText, () => _session?.InlineImages, () => EnableInlineImages, InvalidateViewIfOnScreen);
         _commandBlocksLayer = new TerminalCommandBlockLayer(() => _session?.CommandBlocks, () => EnableShellIntegration);
         _view.Layers.Add(_inlineImagesBelow);
         _view.Layers.Add(_inlineImagesAbove);
@@ -717,7 +717,17 @@ public sealed class TerminalControl : Decorator
         _view.InvalidateVisual();
     }
 
-    private void OnInlineImagesChanged() => Dispatcher.UIThread.Post(() => _view.InvalidateVisual(), DispatcherPriority.Render);
+    private void InvalidateViewIfOnScreen()
+    {
+        if (IsOnScreen()) _view.InvalidateVisual();
+    }
+
+    public void SetHostVisible(bool visible)
+    {
+        _session?.SetVisible(visible && IsOnScreen());
+    }
+
+    private void OnInlineImagesChanged() => Dispatcher.UIThread.Post(InvalidateViewIfOnScreen, DispatcherPriority.Render);
 
     protected override void OnAttachedToVisualTree(VisualTreeAttachmentEventArgs e)
     {

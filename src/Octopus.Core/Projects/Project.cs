@@ -45,6 +45,11 @@ public sealed class Project
     public List<ProjectItem> Items { get; set; } = [];
     /// <summary>Git worktree workspaces created under ~/.octopus/workspaces/&lt;project&gt;/&lt;branch&gt;; empty when operating only on the project root.</summary>
     public List<ProjectWorkspace> Workspaces { get; set; } = [];
+    /// <summary>
+    /// The projects of other computers that hold this project's repository, one per host (design/27); used to create
+    /// branch workspaces there. Empty for projects that are not on this computer.
+    /// </summary>
+    public List<DeviceRepoBinding> DeviceRepos { get; set; } = [];
     /// <summary>The port forwards of a project on an SSH host (design/11-SSH隧道.md); empty for any other project.</summary>
     public List<TunnelSpec> Tunnels { get; set; } = [];
     /// <summary>Project-level default account id per agent id (design/13-多账户切换.md §4.3); empty follows global profile defaults.</summary>

@@ -321,7 +321,9 @@ public sealed partial class RunConfigsViewModel : ObservableObject, IDisposable
         TargetWorkspaceFullPath = baseDir;
         TargetWorkspacePath = WorkspacePaths.FormatHomePath(baseDir, home);
 
-        HasWorktreeChoices = project.Workspaces.Count > 0;
+        // Run configurations run on this computer: worktrees of other computers are not offered (design/27 §5.2).
+        var localWorkspaces = project.Workspaces.Where(w => !w.IsOnOtherDevice()).ToList();
+        HasWorktreeChoices = localWorkspaces.Count > 0;
         if (HasWorktreeChoices)
         {
             WorkspaceChoices.Add(new RunConfigWorkspaceChoiceViewModel(
@@ -330,7 +332,7 @@ public sealed partial class RunConfigsViewModel : ObservableObject, IDisposable
                 isWorktree: false,
                 isSelected: activeWorkspace is null,
                 SelectTargetWorkspace));
-            foreach (var ws in project.Workspaces)
+            foreach (var ws in localWorkspaces)
             {
                 WorkspaceChoices.Add(new RunConfigWorkspaceChoiceViewModel(
                     ws.Id,

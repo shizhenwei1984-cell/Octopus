@@ -334,6 +334,7 @@
     <unit id="NoAgentsInSshProject"><segment><source>Agents don't run in a project on an SSH host yet. Run them in a terminal there instead.</source><target state="translated">智能体暂时不能在 SSH 主机上的项目里运行，请在那里的终端中运行。</target></segment></unit>
     <unit id="DefaultBadge"><segment><source>Default</source><target state="translated">默认</target></segment></unit>
     <unit id="ShowLaunchOptions"><segment><source>Show launch options</source><target state="translated">显示启动选项</target></segment></unit>
+    <unit id="LauncherRescanAgents"><segment><source>Rescan agents</source><target state="translated">重新扫描智能体</target></segment></unit>
     <unit id="AgentSettingsMenu"><segment><source>Agent settings…</source><target state="translated">智能体设置…</target></segment></unit>
     <unit id="SearchModels"><segment><source>Search models</source><target state="translated">搜索模型</target></segment></unit>
     <unit id="FastMode"><segment><source>Fast mode</source><target state="translated">快速模式</target></segment></unit>
@@ -1236,16 +1237,26 @@
     <unit id="DeviceManageRemoteHosts"><segment><source>Remote hosts</source><target state="translated">远程主机</target></segment></unit>
     <unit id="DeviceManageSshHosts"><segment><source>SSH hosts</source><target state="translated">SSH 主机</target></segment></unit>
     <unit id="DeviceSwitchHeader"><segment><source>Switch device</source><target state="translated">切换设备</target></segment></unit>
+    <unit id="DeviceOrphanedSubtitle"><segment><source>Unpaired · click trash to clean up</source><target state="translated">未配对 · 可移除清理</target></segment></unit>
     <unit id="AgentGuiActivityTrayTitleMixed"><segment><source>Active Runs</source><target state="translated">运行中的任务与智能体</target></segment></unit>
     <unit id="AgentGuiActivityTrayTitleSubagents"><segment><source>SubAgents</source><target state="translated">子智能体</target></segment></unit>
     <unit id="AgentGuiActivityTrayTitleShells"><segment><source>Background Terminals</source><target state="translated">后台终端</target></segment></unit>
     <unit id="AgentGuiActivityTrayTitleTasks"><segment><source>Task List</source><target state="translated">任务清单</target></segment></unit>
+    <unit id="AgentGuiActivityTrayTitleCollab"><segment><source>Collaboration</source><target state="translated">协作会话</target></segment></unit>
     <unit id="AgentGuiActivityTraySubagentsSummary"><segment><source>{0}/{1} SubAgents</source><target state="translated">{0}/{1} 子智能体</target></segment></unit>
     <unit id="AgentGuiActivityTrayShellsRunningSummary"><segment><source>{0} bg running</source><target state="translated">{0} 个后台运行中</target></segment></unit>
     <unit id="AgentGuiActivityTrayShellsCountSummary"><segment><source>{0} bg terminals</source><target state="translated">{0} 个后台终端</target></segment></unit>
     <unit id="AgentGuiActivityTrayTasksSummary"><segment><source>{0}/{1} tasks</source><target state="translated">{0}/{1} 任务</target></segment></unit>
+    <unit id="AgentGuiActivityTrayCollabRunningSummary"><segment><source>{0} running · {1} collab</source><target state="translated">{0} 个协作运行中 · 共 {1} 个</target></segment></unit>
+    <unit id="AgentGuiActivityTrayCollabWaitingSummary"><segment><source>{0} awaiting approval · {1} collab</source><target state="translated">{0} 个待审批 · 共 {1} 个</target></segment></unit>
+    <unit id="AgentGuiActivityTrayCollabCountSummary"><segment><source>{0}/{1} collab</source><target state="translated">{0}/{1} 协作</target></segment></unit>
+    <unit id="AgentGuiActivityTrayCollabSectionTitle"><segment><source>Collaboration Sessions</source><target state="translated">协作会话</target></segment></unit>
     <unit id="AgentGuiActivityTrayToggle"><segment><source>Expand or collapse active runs</source><target state="translated">展开或收起后台运行托盘</target></segment></unit>
     <unit id="AgentGuiActivityTrayDetails"><segment><source>Details</source><target state="translated">详情</target></segment></unit>
+    <unit id="AgentGuiComposerFooterCache"><segment><source>Cache {0}</source><target state="translated">缓存 {0}</target></segment></unit>
+    <unit id="AgentGuiComposerFooterStreaming"><segment><source>Streaming…</source><target state="translated">生成中…</target></segment></unit>
+    <unit id="AgentGuiComposerFooterShortcutsMac"><segment><source>⌘P Quick Jump · ⌘, Settings</source><target state="translated">⌘P 快速跳转 · ⌘, 设置</target></segment></unit>
+    <unit id="AgentGuiComposerFooterShortcutsOther"><segment><source>Ctrl+P Quick Jump · Ctrl+, Settings</source><target state="translated">Ctrl+P 快速跳转 · Ctrl+, 设置</target></segment></unit>
     <unit id="AgentGuiPhaseResearch"><segment><source>Research</source><target state="translated">调研</target></segment></unit>
     <unit id="AgentGuiPhasePlan"><segment><source>Planned</source><target state="translated">计划已定</target></segment></unit>
     <unit id="AgentGuiPhasePlanGate"><segment><source>Plan Review</source><target state="translated">待审计划</target></segment></unit>
@@ -1696,6 +1707,11 @@
     <unit id="SidebarCollabDelegatedFromDeviceTip"><segment><source>Delegated by {1} on {0}</source><target state="translated">由 {0} 上的 {1} 委托</target></segment></unit>
     <unit id="SidebarCollabRunsOnHostTip"><segment><source>Runs on {0}</source><target state="translated">运行在 {0}</target></segment></unit>
     <unit id="CollabRibbonTitle"><segment><source>Collab</source><target state="translated">协作</target></segment></unit>
+    <unit id="CollabBackToParentTip"><segment><source>Back to parent session: {0}</source><target state="translated">返回父会话：{0}</target></segment></unit>
+    <unit id="CollabStatusWorking"><segment><source>Running</source><target state="translated">运行中</target></segment></unit>
+    <unit id="CollabStatusWaiting"><segment><source>Approval</source><target state="translated">待审批</target></segment></unit>
+    <unit id="CollabStatusDone"><segment><source>Done</source><target state="translated">已完成</target></segment></unit>
+    <unit id="CollabStatusIdle"><segment><source>Ready</source><target state="translated">就绪</target></segment></unit>
     <unit id="CollabBubbleAllow"><segment><source>Allow once</source><target state="translated">允许本次</target></segment></unit>
     <unit id="CollabBubbleDeny"><segment><source>Deny</source><target state="translated">拒绝</target></segment></unit>
     <unit id="CollabBubbleInspect"><segment><source>Inspect</source><target state="translated">查看子会话</target></segment></unit>

@@ -40,9 +40,6 @@ public class App : Application
         AppHost.Get<Bots.IBotService>().Load();
         StartupTrace.Log("app:initialize:bots-loaded");
         _ = StartAgentScanAsync();
-        // Ends the ssh processes that a run that did not end properly left, and starts the automatic tunnels of the project.
-        AppHost.Get<Octopus.App.Services.ITunnelService>().Initialize();
-        StartupTrace.Log("app:initialize:tunnels");
         // The signal channel's private endpoint (design/plugins/11 §1.3); agents launched from now on report to it.
         if (Plugins.PluginStartup.AutoStart)
         {
@@ -65,14 +62,10 @@ public class App : Application
             {
                 // Bots' own schedules (and the look-around / memory-maintenance switches), plus the bot-only MCP tools to make them.
                 AppHost.Get<Bots.BotScheduleMcpServer>().Start();
-                AppHost.Get<Bots.BotScheduler>().Start();
-                var botGroups = AppHost.Get<Bots.Groups.IBotGroupService>();
-                botGroups.Load();
-                _ = botGroups.ResumePendingDeliveriesAsync();
             }
             catch (Exception e) when (e is IOException or UnauthorizedAccessException or System.Net.Sockets.SocketException)
             {
-                StartupTrace.LogException("app:initialize:bot-scheduler", e);
+                StartupTrace.LogException("app:initialize:bot-schedule-mcp", e);
             }
         }
         StartupTrace.Log("app:initialize:signal-hub");
@@ -80,6 +73,28 @@ public class App : Application
         {
             desktop.MainWindow = new MainWindow();
             StartupTrace.Log("app:initialize:main-window");
+            // Defer non-first-frame startup I/O (leftover tunnel cleanup, bot scheduler & bot groups hydration)
+            // until after MainWindow is constructed so the first frame paints immediately.
+            Avalonia.Threading.Dispatcher.UIThread.Post(() =>
+            {
+                StartupTrace.Log("app:background:tunnels-and-bots:begin");
+                AppHost.Get<Octopus.App.Services.ITunnelService>().Initialize();
+                if (Plugins.PluginStartup.AutoStart)
+                {
+                    try
+                    {
+                        AppHost.Get<Bots.BotScheduler>().Start();
+                        var botGroups = AppHost.Get<Bots.Groups.IBotGroupService>();
+                        botGroups.Load();
+                        _ = botGroups.ResumePendingDeliveriesAsync();
+                    }
+                    catch (Exception e) when (e is IOException or UnauthorizedAccessException or System.Net.Sockets.SocketException)
+                    {
+                        StartupTrace.LogException("app:background:bot-scheduler", e);
+                    }
+                }
+                StartupTrace.Log("app:background:tunnels-and-bots:end");
+            }, Avalonia.Threading.DispatcherPriority.Background);
             var protocolServer = ProtocolActivation.StartServer(
                 uri => HandleProtocolUri(desktop, uri),
                 () => ActivateMainWindow(desktop),

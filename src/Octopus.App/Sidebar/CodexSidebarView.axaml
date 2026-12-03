@@ -103,17 +103,19 @@
                                 <StackPanel IsVisible="{Binding IsProjects}" Spacing="2">
                                     <Button Classes="codex-session-row" Padding="6,4"
                                             Command="{Binding $parent[UserControl].((sidebar:CodexSidebarViewModel)DataContext).ToggleProjectsSectionCommand}">
-                                        <StackPanel Orientation="Horizontal" Spacing="5" VerticalAlignment="Center">
-                                            <TextBlock Text="{Binding $parent[UserControl].((sidebar:CodexSidebarViewModel)DataContext).ProjectsHeaderLabel}"
+                                        <Grid ColumnDefinitions="*,Auto" ColumnSpacing="5">
+                                            <TextBlock Grid.Column="0"
+                                                       Text="{Binding $parent[UserControl].((sidebar:CodexSidebarViewModel)DataContext).ProjectsHeaderLabel}"
                                                        FontSize="12" FontWeight="Medium"
-                                                       Foreground="{arc:ArcDesignTokenResource TextMuted}" />
-                                            <lucide:LucideIcon Kind="ChevronDown" Size="12"
+                                                       Foreground="{arc:ArcDesignTokenResource TextMuted}"
+                                                       VerticalAlignment="Center" />
+                                            <lucide:LucideIcon Grid.Column="1"
+                                                               Classes="disclosure-chevron"
+                                                               Classes.expanded="{Binding $parent[UserControl].((sidebar:CodexSidebarViewModel)DataContext).IsProjectsSectionExpanded}"
+                                                               Kind="ChevronDown" Size="12"
                                                                Foreground="{arc:ArcDesignTokenResource TextMuted}"
-                                                               IsVisible="{Binding $parent[UserControl].((sidebar:CodexSidebarViewModel)DataContext).IsProjectsSectionExpanded}" />
-                                            <lucide:LucideIcon Kind="ChevronRight" Size="12"
-                                                               Foreground="{arc:ArcDesignTokenResource TextMuted}"
-                                                               IsVisible="{Binding !$parent[UserControl].((sidebar:CodexSidebarViewModel)DataContext).IsProjectsSectionExpanded}" />
-                                        </StackPanel>
+                                                               VerticalAlignment="Center" />
+                                        </Grid>
                                     </Button>
 
                                     <StackPanel IsVisible="{Binding $parent[UserControl].((sidebar:CodexSidebarViewModel)DataContext).IsProjectsSectionExpanded}" Spacing="3">
@@ -228,17 +230,19 @@
                                 <StackPanel IsVisible="{Binding IsRecent}" Spacing="2">
                                     <Button Classes="codex-session-row" Padding="6,4"
                                             Command="{Binding $parent[UserControl].((sidebar:CodexSidebarViewModel)DataContext).ToggleRecentSectionCommand}">
-                                        <StackPanel Orientation="Horizontal" Spacing="5" VerticalAlignment="Center">
-                                            <TextBlock Text="{Binding $parent[UserControl].((sidebar:CodexSidebarViewModel)DataContext).RecentHeaderLabel}"
+                                        <Grid ColumnDefinitions="*,Auto" ColumnSpacing="5">
+                                            <TextBlock Grid.Column="0"
+                                                       Text="{Binding $parent[UserControl].((sidebar:CodexSidebarViewModel)DataContext).RecentHeaderLabel}"
                                                        FontSize="12" FontWeight="Medium"
-                                                       Foreground="{arc:ArcDesignTokenResource TextMuted}" />
-                                            <lucide:LucideIcon Kind="ChevronDown" Size="12"
+                                                       Foreground="{arc:ArcDesignTokenResource TextMuted}"
+                                                       VerticalAlignment="Center" />
+                                            <lucide:LucideIcon Grid.Column="1"
+                                                               Classes="disclosure-chevron"
+                                                               Classes.expanded="{Binding $parent[UserControl].((sidebar:CodexSidebarViewModel)DataContext).IsRecentSectionExpanded}"
+                                                               Kind="ChevronDown" Size="12"
                                                                Foreground="{arc:ArcDesignTokenResource TextMuted}"
-                                                               IsVisible="{Binding $parent[UserControl].((sidebar:CodexSidebarViewModel)DataContext).IsRecentSectionExpanded}" />
-                                            <lucide:LucideIcon Kind="ChevronRight" Size="12"
-                                                               Foreground="{arc:ArcDesignTokenResource TextMuted}"
-                                                               IsVisible="{Binding !$parent[UserControl].((sidebar:CodexSidebarViewModel)DataContext).IsRecentSectionExpanded}" />
-                                        </StackPanel>
+                                                               VerticalAlignment="Center" />
+                                        </Grid>
                                     </Button>
                                     <StackPanel IsVisible="{Binding $parent[UserControl].((sidebar:CodexSidebarViewModel)DataContext).IsRecentSectionExpanded}" Margin="6,0,0,0">
                                         <TextBlock IsVisible="{Binding !$parent[UserControl].((sidebar:CodexSidebarViewModel)DataContext).HasRecentSessions}"
@@ -265,17 +269,19 @@
                                 <StackPanel IsVisible="{Binding IsBots}" Spacing="2">
                                     <Button Classes="codex-session-row" Padding="6,4"
                                             Command="{Binding $parent[UserControl].((sidebar:CodexSidebarViewModel)DataContext).ToggleBotsSectionCommand}">
-                                        <StackPanel Orientation="Horizontal" Spacing="5" VerticalAlignment="Center">
-                                            <TextBlock Text="{Binding $parent[UserControl].((sidebar:CodexSidebarViewModel)DataContext).BotsHeaderLabel}"
+                                        <Grid ColumnDefinitions="*,Auto" ColumnSpacing="5">
+                                            <TextBlock Grid.Column="0"
+                                                       Text="{Binding $parent[UserControl].((sidebar:CodexSidebarViewModel)DataContext).BotsHeaderLabel}"
                                                        FontSize="12" FontWeight="Medium"
-                                                       Foreground="{arc:ArcDesignTokenResource TextMuted}" />
-                                            <lucide:LucideIcon Kind="ChevronDown" Size="12"
+                                                       Foreground="{arc:ArcDesignTokenResource TextMuted}"
+                                                       VerticalAlignment="Center" />
+                                            <lucide:LucideIcon Grid.Column="1"
+                                                               Classes="disclosure-chevron"
+                                                               Classes.expanded="{Binding $parent[UserControl].((sidebar:CodexSidebarViewModel)DataContext).IsBotsSectionExpanded}"
+                                                               Kind="ChevronDown" Size="12"
                                                                Foreground="{arc:ArcDesignTokenResource TextMuted}"
-                                                               IsVisible="{Binding $parent[UserControl].((sidebar:CodexSidebarViewModel)DataContext).IsBotsSectionExpanded}" />
-                                            <lucide:LucideIcon Kind="ChevronRight" Size="12"
-                                                               Foreground="{arc:ArcDesignTokenResource TextMuted}"
-                                                               IsVisible="{Binding !$parent[UserControl].((sidebar:CodexSidebarViewModel)DataContext).IsBotsSectionExpanded}" />
-                                        </StackPanel>
+                                                               VerticalAlignment="Center" />
+                                        </Grid>
                                     </Button>
                                     <Button IsVisible="{Binding $parent[UserControl].((sidebar:CodexSidebarViewModel)DataContext).IsBotsSectionExpanded}"
                                             Classes="codex-session-row" Margin="6,0,0,0"

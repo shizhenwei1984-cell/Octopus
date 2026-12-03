@@ -27,6 +27,7 @@ public sealed partial class WorkspaceGroupViewModel : ObservableObject
     private readonly Func<WorkspaceGroupViewModel, Task>? _viewSandboxLogs;
     private readonly Func<WorkspaceGroupViewModel, Task>? _pushBranch;
     private readonly Action<string>? _openUrl;
+    private readonly Func<WorkspaceGroupViewModel, Task>? _fetchBack;
 
     public WorkspaceGroupViewModel(
         ProjectWorkspace? workspace,
@@ -50,8 +51,10 @@ public sealed partial class WorkspaceGroupViewModel : ObservableObject
         IReadOnlyList<SandboxPortMapping>? sandboxPortsOverride = null,
         Func<WorkspaceGroupViewModel, Task>? pushBranch = null,
         bool isPathMissing = false,
-        WorkspacePathIssue? pathIssue = null)
+        WorkspacePathIssue? pathIssue = null,
+        Func<WorkspaceGroupViewModel, Task>? fetchBack = null)
     {
+        _fetchBack = fetchBack;
         Workspace = workspace;
         IsDefault = workspace is null;
         WorkspaceId = workspace?.Id ?? IItemOpener.DefaultWorkspaceId;
@@ -86,6 +89,18 @@ public sealed partial class WorkspaceGroupViewModel : ObservableObject
     }
 
     public ProjectWorkspace? Workspace { get; }
+
+    /// <summary>True when the worktree is on another computer (design/27): no local folder, no sandbox here.</summary>
+    public bool IsOnDevice => Workspace?.IsOnOtherDevice() == true;
+    public string DeviceName => Workspace?.Device?.HostName is { Length: > 0 } name ? name : Workspace?.Device?.HostId ?? "";
+    /// <summary>The device reported that the workspace no longer exists there.</summary>
+    public bool IsDeviceMissing => Workspace?.Device?.Missing == true;
+    public string DeviceTip => IsDeviceMissing
+        ? Octopus.App.Plugins.PluginText.Get($"「{DeviceName}」上已找不到这个工作区", $"This workspace is no longer on \"{DeviceName}\"")
+        : Octopus.App.Plugins.PluginText.Get($"在「{DeviceName}」上运行", $"Runs on \"{DeviceName}\"");
+    public bool CanReveal => !IsOnDevice;
+    public bool CanFetchBack => IsOnDevice && !IsDeviceMissing && _fetchBack is not null;
+    public string FetchBackLabel => Octopus.App.Plugins.PluginText.Get("取回到本机…", "Fetch to This Computer…");
     public bool IsDefault { get; }
     public bool IsWorktree => !IsDefault;
     /// <summary>Value passed to <see cref="Launcher.LauncherRequest.Raise"/>: <c>""</c> for default, or the worktree id.</summary>
@@ -133,9 +148,9 @@ public sealed partial class WorkspaceGroupViewModel : ObservableObject
     public string PushBranchLabel => SandboxText.Get("推送分支到远端（宿主机凭据）", "Push Branch (Host Credentials)");
     public bool CanPushBranch => HasSandbox && _pushBranch is not null;
 
-    public string HeaderTip => HasTask && !string.IsNullOrWhiteSpace(TaskTitle)
+    public string HeaderTip => (HasTask && !string.IsNullOrWhiteSpace(TaskTitle)
         ? $"{DisplayName} ({TaskKey}: {TaskTitle})\n{ShortPath}"
-        : $"{DisplayName}\n{ShortPath}";
+        : $"{DisplayName}\n{ShortPath}") + (IsOnDevice ? "\n" + DeviceTip : "");
 
     public string AddItemTip => AppLangResources.Format(AppLangResourceKind.WorkspaceNewInTip, DisplayName);
     public string OpenTaskLabel => AppLangResources.Format(AppLangResourceKind.WorkspaceOpenLinkedTask, TaskKey ?? "");
@@ -179,6 +194,9 @@ public sealed partial class WorkspaceGroupViewModel : ObservableObject
 
     [RelayCommand]
     private Task ViewSandboxLogsAsync() => _viewSandboxLogs is null ? Task.CompletedTask : _viewSandboxLogs(this);
+
+    [RelayCommand]
+    private Task FetchBackAsync() => _fetchBack is null ? Task.CompletedTask : _fetchBack(this);
 
     [RelayCommand]
     private Task PushBranchAsync() => _pushBranch is null ? Task.CompletedTask : _pushBranch(this);

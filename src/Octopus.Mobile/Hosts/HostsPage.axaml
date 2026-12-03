@@ -186,7 +186,9 @@
         </arcm:Navbar>
     </arcm:Page.Header>
 
-    <Panel arc:GlassBackdrop.Mode="Native">
+    <!-- Use translucent frosted fallback surface (GlassBackdrop.Mode="Brush" with no Source) instead of live
+         compositor BackdropEffect so scrolling feeds and page transitions never stall Metal with per-frame 3x blur passes. -->
+    <Panel arc:GlassBackdrop.Mode="Brush">
         <ScrollViewer Name="HomeFeedScroll"
                       VerticalScrollBarVisibility="Auto"
                       HorizontalScrollBarVisibility="Disabled">
@@ -330,8 +332,9 @@
             </StackPanel>
         </Border>
 
-        <!-- Lazy single-tab visual host: only the active root tab is mounted in the visual tree (prevents background wakeup layout storms). -->
-        <ContentControl Name="ActiveTabSlot" />
+        <!-- Lazy-mount, zero-detach tab host: unvisited tabs stay detached at startup; visited tabs stay attached
+             and toggle IsVisible so switching tabs never triggers an Avalonia detach/re-attach style storm. -->
+        <Panel Name="ActiveTabSlot" />
 
         <Panel Name="TabsStagingHost" IsVisible="False">
         <!-- ==================== Tab 0: Activity (动态收件箱) ==================== -->
@@ -788,14 +791,10 @@
                                                           HorizontalAlignment="Center" VerticalAlignment="Center" />
                                         </Button>
                                         <Button Classes="projectChevronBtn" Command="{Binding ToggleExpandedCommand}">
-                                            <Panel>
-                                                <arc:ArcGlyph Data="{x:Static arc:ArcIcons.ChevronRight}" Size="15"
-                                                              Foreground="{arc:ArcDesignTokenResource TextMuted}"
-                                                              IsVisible="{Binding !IsExpanded}" />
-                                                <arc:ArcGlyph Data="{x:Static arc:ArcIcons.ChevronDown}" Size="15"
-                                                              Foreground="{arc:ArcDesignTokenResource TextMuted}"
-                                                              IsVisible="{Binding IsExpanded}" />
-                                            </Panel>
+                                            <arc:ArcGlyph Classes="disclosure-chevron"
+                                                          Classes.expanded="{Binding IsExpanded}"
+                                                          Data="{x:Static arc:ArcIcons.ChevronDown}" Size="15"
+                                                          Foreground="{arc:ArcDesignTokenResource TextMuted}" />
                                         </Button>
                                     </StackPanel>
                                 </Grid>
@@ -985,14 +984,11 @@
                                    Content="{Binding OtherDevicesTitle}"
                                    Command="{Binding ToggleOtherDevicesCommand}">
                         <arcm:ListItem.Trailing>
-                            <Panel VerticalAlignment="Center">
-                                <arc:ArcGlyph Data="{x:Static arc:ArcIcons.ChevronRight}" Size="16"
-                                              Foreground="{arc:ArcDesignTokenResource TextMuted}"
-                                              IsVisible="{Binding !IsOtherDevicesOpen}" />
-                                <arc:ArcGlyph Data="{x:Static arc:ArcIcons.ChevronDown}" Size="16"
-                                              Foreground="{arc:ArcDesignTokenResource TextMuted}"
-                                              IsVisible="{Binding IsOtherDevicesOpen}" />
-                            </Panel>
+                            <arc:ArcGlyph Classes="disclosure-chevron"
+                                          Classes.expanded="{Binding IsOtherDevicesOpen}"
+                                          Data="{x:Static arc:ArcIcons.ChevronDown}" Size="16"
+                                          Foreground="{arc:ArcDesignTokenResource TextMuted}"
+                                          VerticalAlignment="Center" />
                         </arcm:ListItem.Trailing>
                     </arcm:ListItem>
                 </arcm:ListGroup>
@@ -1364,13 +1360,13 @@
             <arc:GlassCard Grid.Column="1"
                            Classes="homeFabGlass"
                            MaxTilt="0"
-                           SheenIntensity="0.25"
+                           SheenIntensity="0"
                            VerticalAlignment="Center">
                 <Button Name="HomeContextFab"
                         Classes="homeFabBtn"
                         Command="{Binding RunHomeFabCommand}"
                         AutomationProperties.Name="{Binding HomeFabAutomationName}">
-                    <arc:ArcContentSwap Mode="Pop"
+                    <arc:ArcContentSwap Mode="Crossfade"
                                         Content="{Binding HomeFabIcon}"
                                         HorizontalContentAlignment="Center"
                                         VerticalContentAlignment="Center">
@@ -1391,6 +1387,8 @@
 
     <arcm:Page.Overlay>
         <Panel>
+            <Panel Name="ActiveOverlayHost" />
+            <Panel Name="OverlayStagingHost" IsVisible="False">
             <arcm:ActionSheet Name="AccountSheet"
                               IsOpen="{Binding IsAccountOpen, Mode=TwoWay}"
                               Title="{Binding AccountName}"
@@ -1774,6 +1772,7 @@
                     </Border>
                 </Grid>
             </arcm:Sheet>
+            </Panel>
         </Panel>
     </arcm:Page.Overlay>
 </arcm:Page>

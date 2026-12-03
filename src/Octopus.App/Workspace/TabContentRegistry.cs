@@ -209,7 +209,8 @@ public sealed class TabContentRegistry(
         var workspace = !string.IsNullOrEmpty(item.WorkspaceId)
             ? project.Workspaces.FirstOrDefault(w => w.Id == item.WorkspaceId)
             : null;
-        var isSandboxed = sandboxes?.IsSandboxed(project, workspace) == true;
+        var target = ExecutionTargets.For(project, workspace);
+        var isSandboxed = target.IsLocal && sandboxes?.IsSandboxed(project, workspace) == true;
         var canUseSandboxGui = isSandboxed && sandboxes is not null && sandboxes.SupportsAcpStdio(project, workspace);
         var sandboxAllowsGui = !isSandboxed || canUseSandboxGui;
         var effectiveFactory = isSandboxed && sandboxes is not null
@@ -222,9 +223,10 @@ public sealed class TabContentRegistry(
             // Resolved here, not injected: the plugin workbench needs the item opener, which needs this registry's peers.
             ProjectItemKind.Plugin => new PluginViewTab(project, item, services.GetRequiredService<PluginWorkbench>(), services.GetRequiredService<IProjectService>()),
             // A project on another computer or Cloud: GUI conversations mirror via acp/*; terminals mirror via session/*.
-            _ when ProjectLocation.IsOnRemoteHost(project) && remote is not null =>
-                TryCreateRemoteAgentGui(project, item)
-                ?? new TerminalTabView { DataContext = new TerminalTabViewModel(project, item, launcher, remote.TerminalFactory(project, item), settings) { IsMirror = true } },
+            // Also a branch workspace of a local project that lives on another computer (design/27).
+            _ when target.IsRemote && target.HostId is { } targetHost && remote is not null =>
+                TryCreateRemoteAgentGui(project, item, targetHost)
+                ?? new TerminalTabView { DataContext = new TerminalTabViewModel(project, item, launcher, remote.TerminalFactory(targetHost, item), settings) { IsMirror = true } },
             // Local or Docker/Podman sandboxed ACP-capable agent opened in GUI surface: structured Style A conversation view.
             _ when AgentTabSurface.Resolve(project, item, agentDefinition, sandboxAllowsGui) == AgentSurface.Gui
                 && TryCreateAgentGui(project, item, workspace, canUseSandboxGui ? sandboxes : null, out createdAgentModel) is { } guiTab => guiTab,
@@ -250,7 +252,7 @@ public sealed class TabContentRegistry(
         return control;
     }
 
-    private Control? TryCreateRemoteAgentGui(Project project, ProjectItem item)
+    private Control? TryCreateRemoteAgentGui(Project project, ProjectItem item, string hostId)
     {
         if (remote is null || item.Kind != ProjectItemKind.Agent || item.Surface != AgentSurface.Gui)
         {
@@ -262,13 +264,14 @@ public sealed class TabContentRegistry(
             remote.Runtime,
             services.GetService<IItemOpener>(),
             services.GetService<IPickerService>(),
-            isCloudHost: project.RemoteHost is { } hostId && remote.IsCloudHost(hostId));
+            isCloudHost: remote.IsCloudHost(hostId),
+            hostId: hostId);
         return new RemoteAgentGuiTabView { DataContext = vm };
     }
 
     public bool TryEnsureAgentGuiStartedHeadless(Project project, ProjectItem item)
     {
-        if (ProjectLocation.IsOnRemoteHost(project))
+        if (!ExecutionTargets.For(project, item).IsLocal)
         {
             return false;
         }

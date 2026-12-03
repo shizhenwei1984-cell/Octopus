@@ -789,33 +789,24 @@ public sealed partial class ProjectRailViewModel : ObservableObject, IDisposable
         if (isRemoteHost)
         {
             if (_providers is null) return [];
-            var isCloudHost = Composition.AppHost.Get<Remote.CloudAutoStartService>().IsCloudHost(project.RemoteHost);
             var remoteMenus = new List<ProjectAgentAccountMenu>();
             foreach (var remoteAgent in Composition.AppHost.Get<Remote.RemoteClientRuntime>().AgentsOf(project.RemoteHost!))
             {
                 var def = _catalog.Find(remoteAgent.Id);
                 if (def is null || !def.SupportsManagedProviders) continue;
                 var tunnelProviders = _providers.ListCompatibleProviders(def, requireRemoteTunnel: true);
-                if (isCloudHost)
-                {
-                    tunnelProviders = tunnelProviders.Where(p => CoWorkProviderIds.IsCoWorkProvider(p.Id)).ToList();
-                }
                 if (tunnelProviders.Count == 0) continue;
 
                 string? currentRef = null;
                 project.AgentBackends?.TryGetValue(def.Id, out currentRef);
-                var options = new List<ProjectAgentAccountOption>();
-                if (!isCloudHost)
+                var options = new List<ProjectAgentAccountOption>
                 {
-                    options.Add(new(null, AppLangResources.Get(AppLangResourceKind.BackendFollowGlobal), string.IsNullOrEmpty(currentRef)));
-                }
+                    new(null, AppLangResources.Get(AppLangResourceKind.BackendFollowGlobal), string.IsNullOrEmpty(currentRef)),
+                };
                 foreach (var prov in tunnelProviders)
                 {
                     var refVal = AgentBackendRefs.Tunnel(prov.Id);
-                    var selected = isCloudHost
-                        ? (refVal == currentRef || (string.IsNullOrEmpty(currentRef) && prov == tunnelProviders[0]))
-                        : refVal == currentRef;
-                    options.Add(new ProjectAgentAccountOption(refVal, $"⚡ {prov.Name}", selected));
+                    options.Add(new ProjectAgentAccountOption(refVal, $"⚡ {prov.Name}", refVal == currentRef));
                 }
                 remoteMenus.Add(new ProjectAgentAccountMenu(def.Id, remoteAgent.Name, options));
             }

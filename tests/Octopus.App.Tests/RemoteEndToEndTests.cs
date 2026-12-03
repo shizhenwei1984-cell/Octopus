@@ -8,7 +8,9 @@ using Octopus.App.Activity;
 using Octopus.App.Composition;
 using Octopus.App.Remote;
 using Octopus.App.Services;
+using Octopus.App.Services.Workspaces;
 using Octopus.App.Workspace;
+using Octopus.Core.Agents;
 using Octopus.Core.Projects;
 using Octopus.Core.Terminals;
 using Octopus.Platform;
@@ -98,11 +100,12 @@ public class RemoteEndToEndTests
         public IProjectService Projects { get; } = AppHost.Get<IProjectService>();
         public TerminalSessionRegistry Sessions { get; } = AppHost.Get<TerminalSessionRegistry>();
 
-        public HostSide(string terminalBuild = "build-1", HelloMessage? hello = null)
+        public HostSide(string terminalBuild = "build-1", HelloMessage? hello = null, IAgentScanner? scanner = null, bool workspaces = false)
         {
             Workspace = new HostWorkspace(Projects, AppHost.Get<IItemLaunchService>(), Programs, Sessions, AppHost.Get<ITabContentRegistry>(),
-                AppHost.Get<IItemActivityService>(), AppHost.Get<IAgentCatalog>(), AppHost.Get<IAgentScanner>(), AppHost.Get<ISettingsStore>(), AppHost.Get<IShellResolver>(),
-                AppHost.Get<Octopus.FileSystem.IFileTreeService>(), AppHost.Get<Octopus.Git.IGitService>(), AppHost.Get<Octopus.App.Common.PathComparer>(), bots: AppHost.Get<Octopus.App.Bots.IBotService>());
+                AppHost.Get<IItemActivityService>(), AppHost.Get<IAgentCatalog>(), scanner ?? AppHost.Get<IAgentScanner>(), AppHost.Get<ISettingsStore>(), AppHost.Get<IShellResolver>(),
+                AppHost.Get<Octopus.FileSystem.IFileTreeService>(), AppHost.Get<Octopus.Git.IGitService>(), AppHost.Get<Octopus.App.Common.PathComparer>(), bots: AppHost.Get<Octopus.App.Bots.IBotService>(),
+                workspaces: workspaces ? AppHost.Get<IWorkspaceManager>() : null);
             Service = new RemoteHostService(Identity, () => new DeviceDescription("Studio", DeviceKind.Desktop), Devices, Workspace, hello ?? Hello(terminalBuild));
         }
 
@@ -825,5 +828,371 @@ public class RemoteEndToEndTests
             RemoteJsonContext.Default.AttachMessage, RemoteJsonContext.Default.AttachedMessage));
         Assert.True(resumedAttach.Resumed);
         Assert.Equal(0, resumedAttach.SnapshotLength);
+    }
+
+    [AvaloniaFact]
+    public async Task A_resume_after_the_first_megabyte_of_output_replays_the_gap_instead_of_starting_over()
+    {
+        await using var host = new HostSide(hello: RemoteHostRuntime.Hello);
+        using var device = DeviceIdentity.Create();
+        host.Devices.Add(device.PublicKey, Laptop);
+        var project = AddHostProject();
+        var (a, b) = InMemoryTransport.CreatePair();
+        _ = host.Service.ServeAsync(b);
+        await using var client = await Wait(RemoteHostClient.ConnectAsync(a, device, Laptop, PeerExpectation.Paired(host.Identity.PublicKey), RemoteHostRuntime.Hello));
+        var shell = await Wait(client.CreateItemAsync(new CreateItemMessage { ProjectId = project.Id, Kind = ItemKinds.Terminal }));
+        await using var mirror = Mirror(client, shell.Id, 80, 24);
+        await Until(() => host.Programs.Count == 1, "program starts");
+        var program = host.Programs.Last;
+
+        // More than a megabyte in the terminal's life, all of it shown on the device...
+        var line = Encoding.ASCII.GetBytes(new string('y', 1022) + "\r\n");
+        ulong printed = 0;
+        for (var i = 0; i < 1100; i++)
+        {
+            program.Print(line);
+            printed += (ulong)line.Length;
+            if (i % 32 == 0) { Dispatcher.UIThread.RunJobs(); await Task.Delay(2); }
+        }
+        program.Print("END-OF-FLOOD\r\n");
+        printed += 14;
+        await Until(() => mirror.ReadText().Contains("END-OF-FLOOD"), "the mirror keeps up", 30000);
+
+        // ...then a device comes back without the last 64 KiB: it gets those from the ring, not a resync and a fresh start.
+        var (c, d) = InMemoryTransport.CreatePair();
+        _ = host.Service.ServeAsync(d);
+        await using var raw = new RemoteConnection(await Wait(SecureChannel.ConnectAsync(c, device, Laptop, PeerExpectation.Paired(host.Identity.PublicKey))));
+        var resyncs = 0;
+        long replayed = 0;
+        raw.On(RemoteMethods.SessionResync, RemoteJsonContext.Default.ChannelMessage, _ => Interlocked.Increment(ref resyncs));
+        raw.DataReceived = (header, payload) => { if (header.Type == FrameType.Output) Interlocked.Add(ref replayed, payload.Length - 8); };
+        raw.Start();
+        await Wait(RemoteHello.SendAsync(raw, RemoteHostRuntime.Hello));
+        const int gap = 64 * 1024;
+        var attached = await Wait(raw.RequestAsync(RemoteMethods.SessionAttach,
+            new AttachMessage { ItemId = shell.Id, Channel = 77, Columns = 80, Rows = 24, Snapshot = SnapshotFormats.Native, ResumeFrom = printed - gap },
+            RemoteJsonContext.Default.AttachMessage, RemoteJsonContext.Default.AttachedMessage));
+        Assert.True(attached.Resumed);
+        Assert.Equal(printed - gap, attached.Position);
+        await Until(() => Interlocked.Read(ref replayed) == gap, "the gap is replayed");
+        Assert.Equal(0, Volatile.Read(ref resyncs));
+    }
+
+    [AvaloniaFact]
+    public async Task A_device_sends_the_commits_a_host_lacks_as_a_bundle_and_the_host_keeps_its_own_branches()
+    {
+        var git = new Octopus.Platform.Unix.UnixExecutableLocator().FindAll("git", Environment.GetEnvironmentVariable("PATH")).FirstOrDefault();
+        if (git is null) return;
+        string Git(string dir, params string[] args)
+        {
+            var result = new Octopus.Platform.ProcessRunner().RunAsync(git, ["-C", dir, "-c", "commit.gpgsign=false", "-c", "core.hooksPath=/dev/null",
+                "-c", "user.name=T", "-c", "user.email=t@example.com", .. args]).GetAwaiter().GetResult();
+            Assert.True(result.Succeeded, result.StandardError);
+            return result.StandardOutput.Trim();
+        }
+
+        await using var host = new HostSide(hello: RemoteHostRuntime.Hello);
+        using var device = DeviceIdentity.Create();
+        host.Devices.Add(device.PublicKey, Laptop);
+        var project = AddHostProject("octopus-bundle-host-");
+        Git(project.Path, "init", "-q", "-b", "main");
+        File.WriteAllText(Path.Combine(project.Path, "a.txt"), "a");
+        Git(project.Path, "add", ".");
+        Git(project.Path, "commit", "-q", "-m", "a");
+        var shared = Git(project.Path, "rev-parse", "HEAD");
+
+        // This computer: a clone of the host's repository with one commit more.
+        var local = Path.Combine(Directory.CreateTempSubdirectory("octopus-bundle-local-").FullName, "repo");
+        Git(Path.GetDirectoryName(local)!, "clone", "-q", project.Path, local);
+        File.WriteAllText(Path.Combine(local, "b.txt"), "b");
+        Git(local, "add", ".");
+        Git(local, "commit", "-q", "-m", "b");
+        var fresh = Git(local, "rev-parse", "HEAD");
+
+        var (a, b) = InMemoryTransport.CreatePair();
+        _ = host.Service.ServeAsync(b);
+        await using var client = await Wait(RemoteHostClient.ConnectAsync(a, device, Laptop, PeerExpectation.Paired(host.Identity.PublicKey), RemoteHostRuntime.Hello));
+        Assert.True(client.SupportsWorkspacesV2);
+
+        var tips = await Wait(client.GetRepositoryRefsAsync(project.Id));
+        Assert.Contains(tips, t => t.Name == "refs/heads/main" && t.Sha == shared);
+
+        Git(local, "update-ref", "refs/octopus/outgoing/x", fresh);
+        var bundle = Path.Combine(Path.GetDirectoryName(local)!, "x.bundle");
+        Git(local, "bundle", "create", "-q", bundle, "refs/octopus/outgoing/x", "^" + shared);
+        var reported = new List<double>();
+        var upload = await Wait(client.UploadBundleAsync(bundle, new Progress<double>(reported.Add)));
+        var imported = await Wait(client.ImportBundleAsync(new RepoImportBundleMessage { ProjectId = project.Id, UploadId = upload }));
+        Assert.Equal(project.Id, imported.Project?.Id);
+        Assert.Equal("commit", Git(project.Path, "cat-file", "-t", fresh));
+        Assert.Equal(shared, Git(project.Path, "rev-parse", "main"));
+
+        // An upload is used once; a clone of a local folder is refused.
+        Assert.Equal(RemoteMethods.NotFound, (await Assert.ThrowsAsync<RemoteException>(() =>
+            Wait(client.ImportBundleAsync(new RepoImportBundleMessage { ProjectId = project.Id, UploadId = upload })))).Code);
+        Assert.Equal(RemoteMethods.NotAllowed, (await Assert.ThrowsAsync<RemoteException>(() =>
+            Wait(client.CloneRepositoryAsync(new RepoCloneMessage { Url = "file://" + local })))).Code);
+    }
+
+    [AvaloniaFact]
+    public async Task A_device_workspace_exports_its_new_commits_and_uncommitted_work_as_a_bundle()
+    {
+        var git = new Octopus.Platform.Unix.UnixExecutableLocator().FindAll("git", Environment.GetEnvironmentVariable("PATH")).FirstOrDefault();
+        if (git is null) return;
+        string Git(string dir, params string[] args)
+        {
+            var result = new Octopus.Platform.ProcessRunner().RunAsync(git, ["-C", dir, "-c", "commit.gpgsign=false", "-c", "core.hooksPath=/dev/null",
+                "-c", "user.name=T", "-c", "user.email=t@example.com", .. args]).GetAwaiter().GetResult();
+            Assert.True(result.Succeeded, result.StandardError);
+            return result.StandardOutput.Trim();
+        }
+
+        await using var host = new HostSide(hello: RemoteHostRuntime.Hello, workspaces: true);
+        using var device = DeviceIdentity.Create();
+        host.Devices.Add(device.PublicKey, Laptop);
+        var project = AddHostProject("octopus-export-host-");
+        Git(project.Path, "init", "-q", "-b", "main");
+        Git(project.Path, "config", "user.name", "T");
+        Git(project.Path, "config", "user.email", "t@example.com");
+        Git(project.Path, "config", "commit.gpgsign", "false");
+        File.WriteAllText(Path.Combine(project.Path, "a.txt"), "a");
+        Git(project.Path, "add", ".");
+        Git(project.Path, "commit", "-q", "-m", "a");
+        var shared = Git(project.Path, "rev-parse", "HEAD");
+        var local = Path.Combine(Directory.CreateTempSubdirectory("octopus-export-local-").FullName, "repo");
+        Git(Path.GetDirectoryName(local)!, "clone", "-q", project.Path, local);
+
+        var (a, b) = InMemoryTransport.CreatePair();
+        _ = host.Service.ServeAsync(b);
+        await using var client = await Wait(RemoteHostClient.ConnectAsync(a, device, Laptop, PeerExpectation.Paired(host.Identity.PublicKey), RemoteHostRuntime.Hello));
+        var workspace = await Wait(client.CreateWorkspaceAsync(new CreateWorkspaceMessage
+        {
+            ProjectId = project.Id,
+            CreateBranch = true,
+            BranchName = "feat-x",
+            BaseCommit = shared,
+            IsDelegated = true,
+        }), 30000);
+
+        // The agent there committed one change and left another uncommitted.
+        File.WriteAllText(Path.Combine(workspace.Path, "b.txt"), "b");
+        Git(workspace.Path, "add", ".");
+        Git(workspace.Path, "commit", "-q", "-m", "b");
+        File.WriteAllText(Path.Combine(workspace.Path, "c.txt"), "c");
+
+        var export = await Wait(client.ExportWorkspaceAsync(new WorkspaceExportRequestMessage
+        {
+            ProjectId = project.Id,
+            WorkspaceId = workspace.Id,
+            CommitDirty = true,
+            CommitMessage = "WIP",
+            Known = [shared],
+        }), 30000);
+        Assert.True(export.Committed);
+        Assert.Equal(0, export.ChangedFiles);
+        Assert.Equal("feat-x", export.Branch);
+        Assert.NotNull(export.UploadId);
+        Assert.Contains("2 files changed", export.DiffStat ?? "", StringComparison.Ordinal);
+
+        var bundle = Path.Combine(Path.GetDirectoryName(local)!, "back.bundle");
+        await using (var file = File.Create(bundle))
+        {
+            await Wait(client.DownloadBundleAsync(export.UploadId!, file));
+        }
+        var gitService = AppHost.Get<Octopus.Git.IGitService>();
+        Assert.True((await Wait(gitService.FetchBundleRefAsync(local, bundle, "HEAD", "refs/heads/octopus/device/mini/feat-x"))).Succeeded);
+        Assert.Equal(export.HeadSha, Git(local, "rev-parse", "octopus/device/mini/feat-x"));
+        Assert.Equal("c", Git(local, "show", "octopus/device/mini/feat-x:c.txt"));
+
+        // Read once; with every commit known there is nothing to send.
+        Assert.Equal(RemoteMethods.NotFound, (await Assert.ThrowsAsync<RemoteException>(() =>
+            Wait(client.DownloadBundleAsync(export.UploadId!, Stream.Null)))).Code);
+        var again = await Wait(client.ExportWorkspaceAsync(new WorkspaceExportRequestMessage
+        {
+            ProjectId = project.Id,
+            WorkspaceId = workspace.Id,
+            Known = [export.HeadSha],
+        }), 30000);
+        Assert.Null(again.UploadId);
+        Assert.Equal(export.HeadSha, again.HeadSha);
+    }
+
+    [AvaloniaFact]
+    public async Task Remote_agent_rescan_and_host_push_discover_newly_installed_agents_end_to_end()
+    {
+        var scanner = new MutableAgentScanner(["claude"]);
+        await using var host = new HostSide(hello: RemoteHostRuntime.Hello, scanner: scanner);
+        using var device = DeviceIdentity.Create();
+        host.Devices.Add(device.PublicKey, Laptop);
+        var project = AddHostProject();
+
+        using var connections = new RemoteHostConnections(
+            () => Task.FromResult(device),
+            () =>
+            {
+                var store = new PairedPeerStore(null);
+                store.Add(host.Identity.PublicKey, new DeviceDescription("Studio", DeviceKind.Desktop), ["ws://studio.test"]);
+                return store;
+            },
+            () => Laptop,
+            RemoteHostRuntime.Hello)
+        {
+            Dial = (_, _) =>
+            {
+                var (a, b) = InMemoryTransport.CreatePair();
+                _ = host.Service.ServeAsync(b);
+                return Task.FromResult<IMessageTransport>(a);
+            },
+        };
+
+        var hostId = host.Identity.Id;
+        var client = await Wait(connections.ConnectAsync(hostId));
+        await Until(() => connections.AgentsOf(hostId).Select(a => a.Id).SequenceEqual(["claude"]), "initial host agents load");
+
+        // 1. User manually installs gemini on the remote/cloud host; client requests rescan via RefreshAgentsAsync.
+        scanner.AvailableOnDisk = ["claude", "gemini"];
+        var rescanned = await Wait(connections.RefreshAgentsAsync(hostId, rescan: true));
+        Assert.Equal(["claude", "gemini"], rescanned.Select(a => a.Id));
+        Assert.Equal(["claude", "gemini"], connections.AgentsOf(hostId).Select(a => a.Id));
+        Assert.Equal(1, scanner.ScanCalls);
+
+        // 2. User installs codex and rescans directly on the host; HostWorkspace notifies the client automatically.
+        scanner.AvailableOnDisk = ["claude", "gemini", "codex"];
+        await Wait(scanner.ScanAsync());
+        await Until(() => connections.AgentsOf(hostId).Any(a => a.Id == "codex"), "host push updates client agents");
+        Assert.Equal(["claude", "gemini", "codex"], connections.AgentsOf(hostId).Select(a => a.Id));
+
+        // 3. User installs opencode without rescanning yet; CreateItemAsync self-heals via a host-side rescan.
+        scanner.AvailableOnDisk = ["claude", "gemini", "codex", "opencode"];
+        var created = await Wait(client.CreateItemAsync(new CreateItemMessage
+        {
+            ProjectId = project.Id,
+            Kind = ItemKinds.Agent,
+            AgentId = "opencode",
+            Surface = ItemSurfaces.Terminal,
+        }));
+        Assert.Equal("opencode", created.AgentId);
+        await Until(() => connections.AgentsOf(hostId).Any(a => a.Id == "opencode"), "self-healed scan propagates to client");
+    }
+
+    [AvaloniaFact]
+    public async Task Launcher_automatically_rescans_and_updates_remote_host_agents_live()
+    {
+        var scanner = new MutableAgentScanner(["claude"]);
+        await using var host = new HostSide(hello: RemoteHostRuntime.Hello, scanner: scanner);
+        var hostId = host.Identity.Id;
+
+        var tempDir = Path.Combine(Path.GetTempPath(), "octopus-launcher-rescan-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(tempDir);
+        try
+        {
+            var identityProvider = new RemoteIdentityProvider(new TestPaths(tempDir), new NoSecretStore());
+            var clientIdentity = await Wait(identityProvider.GetAsync());
+            host.Devices.Add(clientIdentity.PublicKey, Laptop);
+
+            using var runtime = new RemoteClientRuntime(identityProvider, AppHost.Get<ISettingsStore>())
+            {
+                Dial = (_, _) =>
+                {
+                    var (a, b) = InMemoryTransport.CreatePair();
+                    _ = host.Service.ServeAsync(b);
+                    return Task.FromResult<IMessageTransport>(a);
+                },
+            };
+            runtime.Hosts.Add(host.Identity.PublicKey, new DeviceDescription("Studio", DeviceKind.Desktop), ["ws://studio.test"]);
+            await Wait(runtime.ConnectAsync(hostId));
+            await Until(() => runtime.AgentsOf(hostId).Select(a => a.Id).SequenceEqual(["claude"]), "initial agents arrive");
+
+            var projects = AppHost.Get<IProjectService>();
+            var remoteProject = projects.AddRemoteProject(hostId, "remote-p1", "/home/octo/workspace", "workspace");
+            projects.SetCurrent(remoteProject.Id);
+
+            var launcher = new Octopus.App.Launcher.LauncherViewModel(
+                AppHost.Get<IAgentScanner>(),
+                AppHost.Get<IAgentCatalog>(),
+                AppHost.Get<ISettingsStore>(),
+                AppHost.Get<IAgentCommandCompiler>(),
+                AppHost.Get<IModelDiscovery>(),
+                AppHost.Get<IItemOpener>(),
+                AppHost.Get<Octopus.App.Shell.ISettingsNavigator>(),
+                AppHost.Get<Octopus.App.Shell.Keymap.IAppKeymap>(),
+                projects,
+                remoteRuntime: runtime);
+
+            await Until(() => launcher.Agents.Select(a => a.Id).SequenceEqual(["claude"]), "launcher shows initial remote agent");
+
+            // User manually installs gemini on the remote/cloud host, then opens the "+" launcher menu (Refresh).
+            scanner.AvailableOnDisk = ["claude", "gemini"];
+            launcher.Refresh();
+            await Until(() => launcher.Agents.Select(a => a.Id).Contains("gemini"), "launcher auto-rescans remote host on Refresh");
+
+            // User installs codex immediately afterwards (within the 5s auto-rescan cooldown) and clicks "Rescan agents".
+            scanner.AvailableOnDisk = ["claude", "gemini", "codex"];
+            await Wait(launcher.RescanAgentsCommand.ExecuteAsync(null));
+            await Until(() => launcher.Agents.Select(a => a.Id).Contains("codex"), "manual RescanAgents bypasses cooldown and finds codex");
+        }
+        finally
+        {
+            try { Directory.Delete(tempDir, recursive: true); } catch (IOException) { }
+        }
+    }
+
+    private sealed class TestPaths(string root) : IAppPaths
+    {
+        public string DataDirectory => Path.Combine(root, "data");
+        public string CacheDirectory => Path.Combine(root, "cache");
+    }
+
+    private sealed class MutableAgentScanner : IAgentScanner
+    {
+        private readonly Lock _gate = new();
+        private AgentScanResult _current;
+        private int _scanning;
+
+        public MutableAgentScanner(string[] initiallyScanned)
+        {
+            AvailableOnDisk = [.. initiallyScanned];
+            _current = BuildResult(initiallyScanned);
+        }
+
+        public string[] AvailableOnDisk { get; set; }
+        public int ScanCalls { get; private set; }
+        public AgentScanResult Current { get { lock (_gate) return _current; } }
+        public bool IsScanning => Volatile.Read(ref _scanning) > 0;
+        public event EventHandler? Changed;
+
+        public AgentInstallation? Find(string agentId) =>
+            Current.Installations.FirstOrDefault(i => string.Equals(i.AgentId, agentId, StringComparison.OrdinalIgnoreCase));
+
+        public Task LoadCacheAsync(CancellationToken cancellationToken = default) => Task.CompletedTask;
+
+        public Task<AgentScanResult> ScanAsync(CancellationToken cancellationToken = default)
+        {
+            Interlocked.Increment(ref _scanning);
+            Changed?.Invoke(this, EventArgs.Empty);
+            try
+            {
+                ScanCalls++;
+                var result = BuildResult(AvailableOnDisk);
+                lock (_gate) _current = result;
+                return Task.FromResult(result);
+            }
+            finally
+            {
+                Interlocked.Decrement(ref _scanning);
+                Changed?.Invoke(this, EventArgs.Empty);
+            }
+        }
+
+        private static AgentScanResult BuildResult(IEnumerable<string> ids) => new()
+        {
+            ScannedAt = DateTimeOffset.UtcNow,
+            Installations = ids.Select(id => new Octopus.Core.Agents.AgentInstallation
+            {
+                AgentId = id,
+                Path = $"/usr/local/bin/{id}",
+                Version = "1.0.0",
+            }).ToList(),
+        };
     }
 }

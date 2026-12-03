@@ -32,6 +32,7 @@ public sealed class RemoteProjects : IDisposable
     private readonly IItemActivityService _activity;
     private readonly IModelProviderService? _providers;
     private readonly IAgentCatalog? _catalog;
+    private readonly Octopus.Storage.ISettingsStore? _settings;
     private readonly IProjectIconStore? _icons;
     private readonly CancellationTokenSource _disposeCts = new();
     private readonly CancellationToken _disposeToken;
@@ -60,8 +61,10 @@ public sealed class RemoteProjects : IDisposable
         IItemActivityService activity,
         IModelProviderService? providers = null,
         IAgentCatalog? catalog = null,
+        Octopus.Storage.ISettingsStore? settings = null,
         IProjectIconStore? icons = null)
     {
+        _settings = settings;
         _projects = projects;
         _runtime = runtime;
         _activity = activity;
@@ -141,12 +144,78 @@ public sealed class RemoteProjects : IDisposable
     }
 
     /// <summary>Starts a terminal or agent in a project on its host; it becomes the tab in front here.</summary>
-    public async Task<ProjectItem?> CreateItemAsync(Project project, string? agentId = null, AgentLaunchOptions? launch = null)
+    public Task<ProjectItem?> CreateItemAsync(Project project, string? agentId = null, AgentLaunchOptions? launch = null) =>
+        CreateItemAsync(project, ExecutionTargets.For(project, (ProjectWorkspace?)null), agentId, launch);
+
+    /// <summary>
+    /// The model source an agent of <paramref name="hostId"/> starts with in a workspace of this computer's
+    /// <paramref name="project"/> there (D4): a tunnelled provider of this computer when one fits; null for the host's own.
+    /// </summary>
+    internal string? DeviceBackend(Project project, string hostId, string agentId, RemoteHostClient client)
     {
-        if (project.RemoteHost is not { } hostId || project.RemoteId is not { } remoteId) return null;
+        if (_catalog is null || _settings is null) return null;
+        return DeviceBackendDefaults.Resolve(
+            agentId, project, _providers, _catalog, _settings.Current.Agents.ProfileOf(agentId),
+            client.SupportsLlmTunnel);
+    }
+
+    /// <summary>
+    /// The provider handed to the host for a <c>tunnel:&lt;id&gt;</c> backend (with a grant bound to that host); null
+    /// for any other backend. Throws when the host cannot tunnel or the provider may not be tunnelled.
+    /// </summary>
+    internal LlmTunnelProviderMessage? TunnelProviderFor(string hostId, RemoteHostClient client, string? backendRef)
+    {
+        if (AgentBackendRefs.TryParseTunnel(backendRef, out var providerId)
+            && _providers is not null
+            && _runtime.LlmProxy is not null)
+        {
+            if (!client.SupportsLlmTunnel)
+            {
+                throw new RemoteException(RemoteMethods.NotAllowed, "The remote host does not support encrypted API tunneling. Update Octopus on the remote host.");
+            }
+            var provider = _providers.Find(providerId);
+            if (provider is null || !provider.Enabled || !provider.AllowRemoteTunnel)
+            {
+                throw new RemoteException(RemoteMethods.NotAllowed, "The selected local model provider is disabled or does not allow remote tunneling.");
+            }
+            var grantToken = _runtime.LlmProxy.IssueGrant(hostId, provider.Id);
+            return new LlmTunnelProviderMessage
+            {
+                GrantToken = grantToken,
+                DisplayName = provider.Name,
+                Protocol = ProviderProtocolNames.ToConfigName(provider.Protocol),
+                AuthEnvPreference = provider.AuthEnvPreference,
+                IsolateConfigDir = provider.IsolateConfigDir,
+                EnableAutoModeServer = provider.EnableAutoModeServer,
+                Models =
+                [
+                    .. provider.Models.Where(m => m.Enabled).Select(m => new LlmTunnelModelMessage
+                    {
+                        Id = m.Id,
+                        DisplayName = m.DisplayName,
+                        Tier = m.Tier.ToString(),
+                        SupportedEfforts = m.SupportedEfforts is { Count: > 0 } ? [.. m.SupportedEfforts] : null,
+                    }),
+                ],
+            };
+        }
+        return null;
+    }
+
+    /// <summary>
+    /// Starts a terminal or agent where <paramref name="target"/> says: a project on a host, or a branch workspace of a
+    /// local project that lives on another computer (design/27). It becomes the tab in front here.
+    /// </summary>
+    public async Task<ProjectItem?> CreateItemAsync(Project project, ExecutionTarget target, string? agentId = null, AgentLaunchOptions? launch = null)
+    {
+        if (!target.IsRemote || target.HostId is not { } hostId || target.RemoteProjectId is not { } remoteId) return null;
         var client = _runtime.Hosts.Find(hostId) is not null
             ? await _runtime.ConnectAsync(hostId)
             : await _runtime.ConnectCloudAsync(hostId);
+        if (target.IsDeviceWorkspace && !client.SupportsWorkspaces)
+        {
+            throw new RemoteException(RemoteMethods.NotAllowed, "The device does not support branch workspaces. Update Octopus on that device.");
+        }
 
         LlmTunnelProviderMessage? tunnelProvider = null;
         string? requestedSurface = null;
@@ -170,7 +239,6 @@ public sealed class RemoteProjects : IDisposable
                 }
             }
 
-            var isCloudHost = IsCloudHostCheck?.Invoke(hostId) == true;
             var effectiveRef = launch?.BackendRef;
             if (string.IsNullOrWhiteSpace(effectiveRef)
                 && project.AgentBackends is not null
@@ -179,69 +247,19 @@ public sealed class RemoteProjects : IDisposable
                 effectiveRef = projectRef;
             }
 
-            if (isCloudHost)
+            if (target.IsDeviceWorkspace && launch?.BackendRef is null && !AgentBackendRefs.TryParseTunnel(effectiveRef, out _))
             {
-                // Cloud hosts temporarily require CoWork providers exclusively.
-                if (!AgentBackendRefs.TryParseTunnel(effectiveRef, out var requestedPid)
-                    || !CoWorkProviderIds.IsCoWorkProvider(requestedPid))
-                {
-                    var def = _catalog?.Find(agentId);
-                    var coworkProvider = (def is { SupportsManagedProviders: true } && _providers is not null
-                        ? _providers.ListCompatibleProviders(def, requireRemoteTunnel: true)
-                            .FirstOrDefault(p => CoWorkProviderIds.IsCoWorkProvider(p.Id))
-                        : null)
-                        ?? throw new RemoteException(
-                            RemoteMethods.NotAllowed,
-                            "Octopus Cloud 仅支持使用 CoWork 提供商，请先绑定 CoWork 账号并同步模型。");
-                    effectiveRef = AgentBackendRefs.Tunnel(coworkProvider.Id);
-                }
+                // A branch workspace of a local project on that computer, with no source chosen: a provider of this
+                // one through the tunnel when one fits (D4), else that computer's own configuration.
+                effectiveRef = DeviceBackend(project, hostId, agentId, client);
             }
-
-            if (AgentBackendRefs.TryParseTunnel(effectiveRef, out var providerId)
-                && _providers is not null
-                && _runtime.LlmProxy is not null)
-            {
-                if (!client.SupportsLlmTunnel)
-                {
-                    throw new RemoteException(RemoteMethods.NotAllowed, "The remote host does not support encrypted API tunneling. Update Octopus on the remote host.");
-                }
-                var provider = _providers.Find(providerId);
-                if (provider is null || !provider.Enabled || !provider.AllowRemoteTunnel)
-                {
-                    throw new RemoteException(RemoteMethods.NotAllowed, "The selected local model provider is disabled or does not allow remote tunneling.");
-                }
-                if (isCloudHost && !CoWorkProviderIds.IsCoWorkProvider(provider.Id))
-                {
-                    throw new RemoteException(
-                        RemoteMethods.NotAllowed,
-                        "Octopus Cloud 仅支持使用 CoWork 提供商，请先绑定 CoWork 账号并同步模型。");
-                }
-                var grantToken = _runtime.LlmProxy.IssueGrant(hostId, provider.Id);
-                tunnelProvider = new LlmTunnelProviderMessage
-                {
-                    GrantToken = grantToken,
-                    DisplayName = provider.Name,
-                    Protocol = ProviderProtocolNames.ToConfigName(provider.Protocol),
-                    AuthEnvPreference = provider.AuthEnvPreference,
-                    IsolateConfigDir = provider.IsolateConfigDir,
-                    EnableAutoModeServer = provider.EnableAutoModeServer,
-                    Models =
-                    [
-                        .. provider.Models.Where(m => m.Enabled).Select(m => new LlmTunnelModelMessage
-                        {
-                            Id = m.Id,
-                            DisplayName = m.DisplayName,
-                            Tier = m.Tier.ToString(),
-                            SupportedEfforts = m.SupportedEfforts is { Count: > 0 } ? [.. m.SupportedEfforts] : null,
-                        }),
-                    ],
-                };
-            }
+            tunnelProvider = TunnelProviderFor(hostId, client, effectiveRef);
         }
 
         var created = await client.CreateItemAsync(new CreateItemMessage
         {
             ProjectId = remoteId,
+            WorkspaceId = target.RemoteWorkspaceId,
             Kind = agentId is null ? ItemKinds.Terminal : ItemKinds.Agent,
             AgentId = agentId,
             Model = launch?.Model,
@@ -250,7 +268,8 @@ public sealed class RemoteProjects : IDisposable
             Surface = requestedSurface,
             TunnelProvider = tunnelProvider,
         });
-        await SyncAsync(project);
+        if (target.IsDeviceWorkspace) await SyncDeviceWorkspacesAsync(hostId, client);
+        else await SyncAsync(project);
         if (_projects.FindItem(created.Id) is not { } item) return null;
         if (tunnelProvider is not null && item.Launch is not null)
         {
@@ -264,8 +283,103 @@ public sealed class RemoteProjects : IDisposable
     public ITerminalConnectionFactory TerminalFactory(Project project, ProjectItem item) =>
         new HostTerminalFactory(_runtime, project.RemoteHost ?? "", item.Id);
 
+    /// <summary>What a terminal tab of an item on <paramref name="hostId"/> starts with.</summary>
+    public ITerminalConnectionFactory TerminalFactory(string hostId, ProjectItem item) =>
+        new HostTerminalFactory(_runtime, hostId, item.Id);
+
     /// <summary>Brings every project, group, icon, path and item of the host in line with it (after connect or change notification).</summary>
     public Task SyncHostAsync(string hostId) => EnqueueHostSyncAsync(hostId);
+
+    /// <summary>
+    /// The workspaces of local projects that live on <paramref name="hostId"/> (design/27 §5.3), each as the host has
+    /// it now: a workspace the host no longer has is marked missing (never dropped silently); its sessions are the
+    /// host's sessions of that workspace.
+    /// </summary>
+    private async Task SyncDeviceWorkspacesAsync(string hostId, RemoteHostClient client)
+    {
+        var bound = await OnUi(() => _projects.Projects
+            .Where(ProjectLocation.IsOnThisComputer)
+            .SelectMany(p => p.Workspaces
+                .Where(w => w.Device is { } d && d.HostId == hostId && d.RemoteProjectId.Length > 0)
+                .Select(w => (Project: p, Workspace: w)))
+            .ToList());
+        if (bound.Count == 0) return;
+
+        IReadOnlyList<ProjectMessage> hostProjects;
+        try { hostProjects = await client.ListProjectsAsync(); }
+        catch (Exception e) when (e is IOException or RemoteException or ObjectDisposedException) { return; }
+        var hostWorkspaces = hostProjects.ToDictionary(
+            p => p.Id,
+            p => (p.Workspaces ?? []).Select(w => w.Id).ToHashSet(StringComparer.Ordinal),
+            StringComparer.Ordinal);
+
+        foreach (var group in bound.GroupBy(b => b.Workspace.Device!.RemoteProjectId))
+        {
+            IReadOnlyList<ItemMessage> items;
+            var projectGone = !hostWorkspaces.TryGetValue(group.Key, out var known);
+            try { items = projectGone ? [] : await client.ListItemsAsync(group.Key); }
+            catch (Exception e) when (e is IOException or ObjectDisposedException) { continue; }
+            catch (RemoteException) { items = []; projectGone = true; }
+            await OnUi(() =>
+            {
+                _applying = true;
+                try
+                {
+                    foreach (var (project, workspace) in group)
+                    {
+                        if (!_projects.Projects.Contains(project) || !project.Workspaces.Contains(workspace)) continue;
+                        var device = workspace.Device!;
+                        var exists = !projectGone && known!.Contains(device.RemoteWorkspaceId);
+                        _projects.SetWorkspaceDeviceMissing(project, workspace.Id, !exists);
+                        var theirs = items.Where(i => i.WorkspaceId == device.RemoteWorkspaceId).ToList();
+                        var ids = theirs.Select(i => i.Id).ToHashSet(StringComparer.Ordinal);
+                        foreach (var gone in project.Items.Where(i => i.WorkspaceId == workspace.Id && IsSession(i) && !ids.Contains(i.Id)).ToList())
+                        {
+                            _projects.RemoveItem(gone.Id);
+                            _customTitles.Remove(gone.Id);
+                        }
+                        foreach (var message in theirs)
+                        {
+                            if (_projects.FindItem(message.Id) is null)
+                            {
+                                _projects.AddItem(project, NewMirror(message, workspace.Id, workspace.Path), activate: false);
+                                _customTitles[message.Id] = null;
+                            }
+                            Apply(message);
+                        }
+                    }
+                }
+                finally
+                {
+                    _applying = false;
+                }
+            });
+        }
+    }
+
+    /// <summary>True when a local project's device workspace already shows the host's sessions of that workspace.</summary>
+    private bool IsClaimed(string hostId, string? remoteWorkspaceId) =>
+        remoteWorkspaceId is { Length: > 0 }
+        && _projects.Projects.Any(p => ProjectLocation.IsOnThisComputer(p) && ExecutionTargets.FindDeviceWorkspace(p, hostId, remoteWorkspaceId) is not null);
+
+    private static ProjectItem NewMirror(ItemMessage message, string? workspaceId, string? workingDirectory)
+    {
+        var surface = ParseSurface(message.Surface);
+        return new ProjectItem
+        {
+            Id = message.Id,
+            Kind = message.Kind == ItemKinds.Agent ? ProjectItemKind.Agent : ProjectItemKind.Terminal,
+            Title = message.Title,
+            AgentId = message.AgentId,
+            Surface = surface,
+            Launch = message.Kind == ItemKinds.Agent ? new AgentLaunchOptions { Model = message.Model, Effort = message.Effort, Surface = surface } : null,
+            ParentItemId = message.ParentItemId,
+            CollabOriginDevice = message.OriginDevice,
+            CollabOriginSession = message.OriginSession,
+            WorkspaceId = workspaceId,
+            WorkingDirectory = workingDirectory,
+        };
+    }
 
     public void Dispose()
     {
@@ -513,7 +627,7 @@ public sealed class RemoteProjects : IDisposable
                     {
                         continue;
                     }
-                    ApplyProjectItems(project, items);
+                    ApplyProjectItems(project, items.Where(i => !IsClaimed(hostId, i.WorkspaceId)).ToList());
                 }
                 foreach (var staleId in _customTitles.Keys.Where(id => _projects.FindItem(id) is null).ToList())
                 {
@@ -525,6 +639,11 @@ public sealed class RemoteProjects : IDisposable
                 _applying = false;
             }
         }).ConfigureAwait(false);
+
+        if (IsCurrent(hostId, state, client, generation))
+        {
+            await SyncDeviceWorkspacesAsync(hostId, client).ConfigureAwait(false);
+        }
 
         if (missingIcons.Count > 0 && _icons is not null && IsCurrent(hostId, state, client, generation))
         {
@@ -753,6 +872,8 @@ public sealed class RemoteProjects : IDisposable
         IReadOnlyList<ItemMessage> items;
         try { items = await client.ListItemsAsync(remoteId); }
         catch (Exception e) when (e is IOException or RemoteException) { return; }
+        // A session of a workspace that a local project shows as its own is shown there only (one row per id).
+        items = await OnUi(() => items.Where(i => !IsClaimed(hostId, i.WorkspaceId)).ToList());
         await OnUi(() =>
         {
             if (!_projects.Projects.Contains(project)) return;
@@ -780,20 +901,7 @@ public sealed class RemoteProjects : IDisposable
         {
             if (_projects.FindItem(message.Id) is null)
             {
-                var parsedSurface = ParseSurface(message.Surface);
-                _projects.AddItem(project, new ProjectItem
-                {
-                    Id = message.Id,
-                    Kind = message.Kind == ItemKinds.Agent ? ProjectItemKind.Agent : ProjectItemKind.Terminal,
-                    Title = message.Title,
-                    AgentId = message.AgentId,
-                    WorkspaceId = message.WorkspaceId,
-                    Surface = parsedSurface,
-                    Launch = message.Kind == ItemKinds.Agent ? new AgentLaunchOptions { Model = message.Model, Effort = message.Effort, Surface = parsedSurface } : null,
-                    ParentItemId = message.ParentItemId,
-                    CollabOriginDevice = message.OriginDevice,
-                    CollabOriginSession = message.OriginSession,
-                }, activate: project.ActiveItemId is null);
+                _projects.AddItem(project, NewMirror(message, message.WorkspaceId, null), activate: project.ActiveItemId is null);
                 _customTitles[message.Id] = null;
             }
             Apply(message);
@@ -884,7 +992,14 @@ public sealed class RemoteProjects : IDisposable
             ForwardGroupMutation(groupHostId, group);
             return;
         }
-        if (e.Project is not { RemoteHost: { } hostId } project) return;
+        if (e.Project is not { } project) return;
+        if (project.RemoteHost is not { } hostId)
+        {
+            // A local project: only sessions of its workspaces on other computers are done there.
+            if (e.Item is not { WorkspaceId: { Length: > 0 } wsId } || ExecutionTargets.FindWorkspace(project, wsId)?.Device is not { } device) return;
+            hostId = device.HostId;
+            if (e.Kind == ProjectChangeKind.CurrentProject) return;
+        }
         switch (e.Kind)
         {
             case ProjectChangeKind.CurrentProject:
@@ -1104,6 +1219,9 @@ public sealed class RemoteProjects : IDisposable
     }
 
     private static bool IsSession(ProjectItem item) => item.Kind is ProjectItemKind.Terminal or ProjectItemKind.Agent;
+
+    private static Task<T> OnUi<T>(Func<T> func) =>
+        Dispatcher.UIThread.CheckAccess() ? Task.FromResult(func()) : Dispatcher.UIThread.InvokeAsync(func).GetTask();
 
     private static Task OnUi(Action action)
     {

@@ -10,6 +10,7 @@ using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 using Octopus.Acp.Protocol;
 using Octopus.App.Common;
+using Octopus.App.Common.Mentions;
 using Octopus.App.Localization;
 using Octopus.App.Plugins;
 using Octopus.App.Services;
@@ -246,6 +247,26 @@ public sealed partial class UserTurnItem : AgentTimelineItem
         }
     }
 
+}
+
+/// <summary>A quote staged above the composer: the selected text, shown as a card and sent as a Markdown quote block ahead of the prompt.</summary>
+public sealed class ComposerQuoteViewModel
+{
+    public ComposerQuoteViewModel(string text, Action<ComposerQuoteViewModel> onRemove)
+    {
+        Text = text;
+        Preview = QuoteText.Preview(text, 240);
+        RemoveCommand = new RelayCommand(() => onRemove(this));
+    }
+
+    /// <summary>The selected text as copied, before the <c>&gt;</c> formatting.</summary>
+    public string Text { get; }
+
+    /// <summary>Collapsed, trimmed text for the card; the card clips it to two lines.</summary>
+    public string Preview { get; }
+
+    public string Tooltip => Text.Length > 800 ? Text[..800] + QuoteText.Ellipsis : Text;
+    public IRelayCommand RemoveCommand { get; }
 }
 
 /// <summary>A single unified-diff line inside an expanded edit tool detail view.</summary>

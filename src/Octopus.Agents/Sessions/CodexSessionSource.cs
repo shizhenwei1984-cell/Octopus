@@ -49,6 +49,10 @@ public sealed class CodexSessionSource : ISessionSource
     public Task<SessionTranscript> ReadAsync(AgentSessionInfo session, CancellationToken cancellationToken = default) =>
         Task.Run(() => new SessionTranscript(session, ReadTurns(session.FilePath, cancellationToken)), cancellationToken);
 
+    /// <summary>Reads conversation turns directly from a Codex rollout <c>.jsonl</c> file.</summary>
+    public static IReadOnlyList<SessionTurn> ReadTurnsFromFile(string filePath, CancellationToken cancellationToken = default) =>
+        ReadTurns(filePath, cancellationToken);
+
     private IReadOnlyList<AgentSessionInfo> List(string accountDirectory, string projectPath, CancellationToken ct)
     {
         var root = Path.Combine(accountDirectory, "sessions");

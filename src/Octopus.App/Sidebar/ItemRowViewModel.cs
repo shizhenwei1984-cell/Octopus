@@ -114,12 +114,51 @@ public sealed partial class ItemRowViewModel : ObservableObject
         NotifyChildrenChanged();
     }
 
+    /// <summary>This row or any row nested under it is working right now.</summary>
+    public bool IsWorkingOrHasWorkingChild => IsWorking || SpawnedChildren.Any(c => c.IsWorkingOrHasWorkingChild);
+
+    /// <summary>
+    /// Puts the children that are running (or have a running child of their own) first, at every depth; the rest keep
+    /// their order. Meant for a freshly built row that is not shown yet, so the list is rewritten without moves.
+    /// </summary>
+    public void SortChildrenRunningFirst()
+    {
+        if (SpawnedChildren.Count == 0) return;
+        foreach (var child in SpawnedChildren)
+        {
+            child.SortChildrenRunningFirst();
+        }
+        if (SpawnedChildren.Count < 2) return;
+        var sorted = SpawnedChildren.OrderByDescending(c => c.IsWorkingOrHasWorkingChild).ToList();
+        if (sorted.SequenceEqual(SpawnedChildren)) return;
+        SpawnedChildren.Clear();
+        foreach (var child in sorted)
+        {
+            SpawnedChildren.Add(child);
+        }
+    }
+
     public void NotifyChildrenChanged()
     {
         OnPropertyChanged(nameof(HasSpawnedChildren));
         OnPropertyChanged(nameof(SpawnedChildrenCount));
+        _shownWaitingChild = HasWaitingChild;
         OnPropertyChanged(nameof(HasWaitingChild));
         OnPropertyChanged(nameof(ShowSpawnedChildren));
+    }
+
+    private bool? _shownWaitingChild;
+
+    /// <summary>
+    /// Says <see cref="HasWaitingChild"/> changed only when it did since it was last said: a collab refresh walks every
+    /// row of the sidebar, and telling each one that all of its child properties changed re-ran every binding on them.
+    /// </summary>
+    public void RefreshWaitingChild()
+    {
+        var now = HasWaitingChild;
+        if (_shownWaitingChild == now) return;
+        _shownWaitingChild = now;
+        OnPropertyChanged(nameof(HasWaitingChild));
     }
 
     public void RefreshActiveRecursive(string? activeItemId)

@@ -44,6 +44,12 @@ public sealed class ItemOpener(
             _ = CreateOnHostAsync(project, null, null);
             return null;
         }
+        if (DeviceTargetOf(project, workspaceId, workingDirectory) is { } device)
+        {
+            // A branch workspace on another computer: the terminal runs there (design/27).
+            _ = CreateOnHostAsync(project, device, null, null);
+            return null;
+        }
         var (resolvedWorkspaceId, resolvedCwd) = ResolveTarget(project, workspaceId, workingDirectory);
         var chosen = settings.Current.Terminal.Shell;
         var info = string.IsNullOrEmpty(chosen) ? null : shells.Describe(chosen);
@@ -108,16 +114,24 @@ public sealed class ItemOpener(
         }
         else if (configuration.SecretEnvKeys is { Count: > 0 } secretKeys && secrets is { IsAvailable: true })
         {
-            foreach (var rawKey in secretKeys)
+            var keys = secretKeys.Where(k => !string.IsNullOrWhiteSpace(k)).Select(k => k.Trim()).ToArray();
+            if (keys.Length > 0)
             {
-                if (string.IsNullOrWhiteSpace(rawKey)) continue;
-                var key = rawKey.Trim();
-                var secretValue = secrets.GetAsync(
-                    RunConfigSecrets.SecretServiceName,
-                    RunConfigSecrets.SecretName(project.Id, configuration.Id, key)).GetAwaiter().GetResult();
-                if (secretValue is not null)
+                var pairs = Task.Run(async () =>
                 {
-                    env[key] = secretValue;
+                    var tasks = keys.Select(async key => (
+                        Key: key,
+                        Value: await secrets.GetAsync(
+                            RunConfigSecrets.SecretServiceName,
+                            RunConfigSecrets.SecretName(project.Id, configuration.Id, key)).ConfigureAwait(false)));
+                    return await Task.WhenAll(tasks).ConfigureAwait(false);
+                }).GetAwaiter().GetResult();
+                foreach (var (key, secretValue) in pairs)
+                {
+                    if (secretValue is not null)
+                    {
+                        env[key] = secretValue;
+                    }
                 }
             }
         }
@@ -145,6 +159,12 @@ public sealed class ItemOpener(
             _ = CreateOnHostAsync(project, agentId, launch);
             return null;
         }
+        if (project is not null && DeviceTargetOf(project, workspaceId, workingDirectory) is { } device)
+        {
+            // That computer's own agent of that id, with its settings; only what was chosen here goes along.
+            _ = CreateOnHostAsync(project, device, agentId, launch);
+            return null;
+        }
         var definition = catalog.Find(agentId);
         // Agents need this computer's files, programs and hooks, so they do not start in a project on an SSH host.
         if (project is null || definition is null || !ProjectLocation.CanRunAgents(project))
@@ -167,7 +187,7 @@ public sealed class ItemOpener(
                 {
                     try
                     {
-                        accounts.SwitchGlobalKeyringAsync(definition, targetAccount.Id).GetAwaiter().GetResult();
+                        Task.Run(() => accounts.SwitchGlobalKeyringAsync(definition, targetAccount.Id)).GetAwaiter().GetResult();
                     }
                     catch
                     {
@@ -269,8 +289,8 @@ public sealed class ItemOpener(
     {
         var project = projects.Current;
         // An SSH host's tree, or that of a computer running Octopus: either way the file is copied here and written back.
-        var tree = access?.TreeOf(project) ?? (project?.SshHost is { } alias ? remote.TreeFor(alias) : null);
-        if (project is null || tree is null || Octopus.App.Remote.RemoteProjectAccess.MachineOf(project) is not { } host)
+        var tree = access?.TreeOf(project, remotePath) ?? (project?.SshHost is { } alias ? remote.TreeFor(alias) : null);
+        if (project is null || tree is null || Octopus.App.Remote.RemoteProjectAccess.MachineOf(project, remotePath) is not { } host)
         {
             return null;
         }
@@ -415,12 +435,15 @@ public sealed class ItemOpener(
         _ => AppLangResources.Get(AppLangResourceKind.NewProjectFolderMissing),
     };
 
-    private async Task CreateOnHostAsync(Project project, string? agentId, AgentLaunchOptions? launch)
+    private Task CreateOnHostAsync(Project project, string? agentId, AgentLaunchOptions? launch) =>
+        CreateOnHostAsync(project, ExecutionTargets.For(project, (ProjectWorkspace?)null), agentId, launch);
+
+    private async Task CreateOnHostAsync(Project project, ExecutionTarget target, string? agentId, AgentLaunchOptions? launch)
     {
         if (remoteProjects is null) return;
         try
         {
-            await remoteProjects.CreateItemAsync(project, agentId, launch);
+            await remoteProjects.CreateItemAsync(project, target, agentId, launch);
         }
         catch (Exception e) when (e is IOException or Octopus.Remote.Protocol.RemoteException)
         {
@@ -430,6 +453,13 @@ public sealed class ItemOpener(
 
     public ProjectItem? OpenDefaultAgent(string? workspaceId = null, AgentLaunchOptions? launch = null)
     {
+        if (projects.Current is { } current && DeviceTargetOf(current, workspaceId, null) is { HostId: { } deviceHost } && remoteHosts is not null)
+        {
+            // A workspace on another computer: that computer's default agent, or its first one.
+            var deviceAgents = remoteHosts.AgentsOf(deviceHost);
+            var deviceChoice = deviceAgents.FirstOrDefault(a => a.IsDefault) ?? deviceAgents.FirstOrDefault();
+            return deviceChoice is null ? null : OpenAgent(deviceChoice.Id, launch, workspaceId);
+        }
         if (projects.Current is { RemoteHost: { } host } && remoteHosts is not null)
         {
             // The host's default agent, or its first one.
@@ -445,6 +475,26 @@ public sealed class ItemOpener(
                 .FirstOrDefault(a => catalog.Find(a) is not null && settings.Current.Agents.ProfileOf(a).Enabled);
         }
         return id is null ? null : OpenAgent(id, launch, workspaceId);
+    }
+
+    /// <summary>
+    /// The workspace on another computer an item would be made in (the asked one, or the active tab's when none is
+    /// asked), as its target; null when it is made on this computer.
+    /// </summary>
+    private ExecutionTarget? DeviceTargetOf(Project project, string? workspaceId, string? workingDirectory)
+    {
+        if (!ProjectLocation.IsOnThisComputer(project) || workspaceId == IItemOpener.DefaultWorkspaceId) return null;
+        ProjectWorkspace? workspace = null;
+        if (workspaceId is { Length: > 0 })
+        {
+            workspace = projects.FindWorkspace(project, workspaceId);
+        }
+        else if (workingDirectory is null && project.ActiveItemId is { } activeId
+            && project.Items.FirstOrDefault(i => i.Id == activeId)?.WorkspaceId is { Length: > 0 } activeWsId)
+        {
+            workspace = projects.FindWorkspace(project, activeWsId);
+        }
+        return workspace is not null && workspace.IsOnOtherDevice() ? ExecutionTargets.For(project, workspace) : null;
     }
 
     private (string? WorkspaceId, string? WorkingDirectory) ResolveTarget(Project project, string? workspaceId, string? workingDirectory)
@@ -473,7 +523,7 @@ public sealed class ItemOpener(
         }
         if (!string.IsNullOrWhiteSpace(workingDirectory))
         {
-            var matched = project.Workspaces.FirstOrDefault(w => paths.Equals(w.Path, workingDirectory));
+            var matched = project.Workspaces.FirstOrDefault(w => !w.IsOnOtherDevice() && paths.Equals(w.Path, workingDirectory));
             if (matched is not null) return (matched.Id, matched.Path);
             if (!paths.Equals(project.Path, workingDirectory)) return (null, workingDirectory);
         }

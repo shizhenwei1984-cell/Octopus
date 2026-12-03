@@ -243,7 +243,7 @@ public sealed partial class AgentGuiTabViewModel
 
         if (isSameSession)
         {
-            PersistSessionStatsSnapshotIfActive(SessionExitReasons.Active, endedAt: null);
+            PersistSessionStatsSnapshotIfActive(SessionExitReasons.Active, endedAt: null, background: true);
             return;
         }
 
@@ -251,7 +251,7 @@ public sealed partial class AgentGuiTabViewModel
         if (isResumed && _sessionStats?.GetBySessionId(sessionId) is { } saved)
         {
             HydrateStatsFromRecord(saved);
-            PersistSessionStatsSnapshot(SessionExitReasons.Active, endedAt: null);
+            PersistSessionStatsSnapshot(SessionExitReasons.Active, endedAt: null, background: true);
         }
         NotifyStatsUiProperties();
     }
@@ -261,7 +261,7 @@ public sealed partial class AgentGuiTabViewModel
         SessionRetryCount++;
         _statsFinalized = false;
         NotifyStatsUiProperties();
-        PersistSessionStatsSnapshotIfActive(SessionExitReasons.Active, endedAt: null);
+        PersistSessionStatsSnapshotIfActive(SessionExitReasons.Active, endedAt: null, background: true);
     }
 
     private void OnStatsTurnStarted()
@@ -279,7 +279,7 @@ public sealed partial class AgentGuiTabViewModel
 
         _statsHasStartedTurn = true;
         OnDashboardTurnStarted();
-        PersistSessionStatsSnapshotIfActive(SessionExitReasons.Active, endedAt: null);
+        PersistSessionStatsSnapshotIfActive(SessionExitReasons.Active, endedAt: null, background: true);
         NotifyStatsUiProperties();
     }
 
@@ -300,7 +300,7 @@ public sealed partial class AgentGuiTabViewModel
         if (usage.CostAmount is > 0 && SessionTurnCount > 0 && now - _statsLastUsagePersist >= StatsUsagePersistInterval)
         {
             _statsLastUsagePersist = now;
-            PersistSessionStatsSnapshotIfActive(SessionExitReasons.Active, endedAt: null);
+            PersistSessionStatsSnapshotIfActive(SessionExitReasons.Active, endedAt: null, background: true);
         }
     }
 
@@ -387,7 +387,7 @@ public sealed partial class AgentGuiTabViewModel
 
         NotifyStatsUiProperties();
         OnDashboardTurnStopped();
-        PersistSessionStatsSnapshot(SessionExitReasons.Active, endedAt: null);
+        PersistSessionStatsSnapshot(SessionExitReasons.Active, endedAt: null, background: true);
     }
 
     private void OnStatsTurnCancelled(double elapsedSeconds)
@@ -401,7 +401,7 @@ public sealed partial class AgentGuiTabViewModel
 
         NotifyStatsUiProperties();
         OnDashboardTurnStopped();
-        PersistSessionStatsSnapshot(SessionExitReasons.Active, endedAt: null);
+        PersistSessionStatsSnapshot(SessionExitReasons.Active, endedAt: null, background: true);
     }
 
     private void OnStatsTurnFailed(double elapsedSeconds)
@@ -415,7 +415,7 @@ public sealed partial class AgentGuiTabViewModel
 
         NotifyStatsUiProperties();
         OnDashboardTurnStopped();
-        PersistSessionStatsSnapshot(SessionExitReasons.Active, endedAt: null);
+        PersistSessionStatsSnapshot(SessionExitReasons.Active, endedAt: null, background: true);
     }
 
     private void FinalizeSessionStats(string? explicitExitReason = null)
@@ -520,15 +520,15 @@ public sealed partial class AgentGuiTabViewModel
         return SessionExitReasons.IsValid(_statsLastTurnOutcome) ? _statsLastTurnOutcome : SessionExitReasons.Completed;
     }
 
-    private void PersistSessionStatsSnapshotIfActive(string exitReason, DateTimeOffset? endedAt)
+    private void PersistSessionStatsSnapshotIfActive(string exitReason, DateTimeOffset? endedAt, bool background = false)
     {
         if (_statsHasStartedTurn || HasSessionStats)
         {
-            PersistSessionStatsSnapshot(exitReason, endedAt);
+            PersistSessionStatsSnapshot(exitReason, endedAt, background);
         }
     }
 
-    private void PersistSessionStatsSnapshot(string exitReason, DateTimeOffset? endedAt)
+    private void PersistSessionStatsSnapshot(string exitReason, DateTimeOffset? endedAt, bool background = false)
     {
         if (_sessionStats is null) return;
         var sessionId = _statsSessionId ?? _session?.SessionId ?? _item.AcpSessionId;
@@ -559,7 +559,19 @@ public sealed partial class AgentGuiTabViewModel
             RetryCount = SessionRetryCount,
             ExitReason = exitReason,
         };
-        _sessionStats.Upsert(record);
+        if (background)
+        {
+            var store = _sessionStats;
+            _ = Task.Run(() =>
+            {
+                try { store.Upsert(record); }
+                catch { }
+            });
+        }
+        else
+        {
+            _sessionStats.Upsert(record);
+        }
     }
 
     private Dictionary<string, int> BuildMergedToolCategories()

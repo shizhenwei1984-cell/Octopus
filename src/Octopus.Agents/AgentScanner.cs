@@ -21,11 +21,12 @@ public sealed partial class AgentScanner : IAgentScanner
     private readonly IProcessRunner _runner;
     private readonly ILoginEnvironment _loginEnvironment;
     private readonly IAppPaths _paths;
-    private readonly Func<IReadOnlyList<string>> _searchDirectories;
+    private readonly Func<IReadOnlyDictionary<string, string>?, IReadOnlyList<string>> _searchDirectories;
     private readonly SemaphoreSlim _scanGate = new(1, 1);
     private readonly Lock _gate = new();
     private AgentScanResult _current = new();
     private int _scanning;
+    private int _completedScans;
 
     public AgentScanner(
         IAgentCatalog catalog,
@@ -35,7 +36,9 @@ public sealed partial class AgentScanner : IAgentScanner
         IAppPaths paths,
         Func<IReadOnlyList<string>>? searchDirectories = null)
     {
-        _searchDirectories = searchDirectories ?? AgentSearchPaths.ForThisMachine;
+        _searchDirectories = searchDirectories is not null
+            ? _ => searchDirectories()
+            : AgentSearchPaths.ForThisMachine;
         _catalog = catalog;
         _locator = locator;
         _runner = runner;
@@ -98,8 +101,10 @@ public sealed partial class AgentScanner : IAgentScanner
             Changed?.Invoke(this, EventArgs.Empty);
             try
             {
-                var env = await _loginEnvironment.GetAsync(cancellationToken).ConfigureAwait(false);
-                var path = WithSearchDirectories(GetPath(env), _searchDirectories());
+                var env = Volatile.Read(ref _completedScans) > 0
+                    ? await _loginEnvironment.RefreshAsync(cancellationToken).ConfigureAwait(false)
+                    : await _loginEnvironment.GetAsync(cancellationToken).ConfigureAwait(false);
+                var path = WithSearchDirectories(GetPath(env), _searchDirectories(env));
                 var definitions = _catalog.Definitions.ToList();
                 var found = new AgentInstallation?[definitions.Count];
                 Dictionary<string, AgentInstallation> cachedById;
@@ -131,6 +136,7 @@ public sealed partial class AgentScanner : IAgentScanner
                 {
                     _current = result;
                 }
+                Interlocked.Increment(ref _completedScans);
                 await WriteCacheAsync(result).ConfigureAwait(false);
                 return result;
             }
@@ -195,7 +201,7 @@ public sealed partial class AgentScanner : IAgentScanner
 
         var home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
         var ownDirectories = detect.ExtraDirs
-            .Select(d => AgentSearchPaths.Expand(d, home, Environment.GetEnvironmentVariable))
+            .Select(d => AgentSearchPaths.Expand(d, home, key => env.TryGetValue(key, out var val) && !string.IsNullOrWhiteSpace(val) ? val : Environment.GetEnvironmentVariable(key)))
             .Where(d => d.Length > 0 && Directory.Exists(d))
             .ToList();
         var searchPath = WithSearchDirectories(path, ownDirectories);

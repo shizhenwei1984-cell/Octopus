@@ -22,6 +22,27 @@ public static class RemoteMethods
     public const string ItemRename = "item/rename";
     public const string WorkspaceOptions = "workspace/options";
     public const string WorkspaceCreate = "workspace/create";
+    /// <summary>Removes a branch workspace after the host's own safety checks (<see cref="CapabilityWorkspacesV2"/>).</summary>
+    public const string WorkspaceRemove = "workspace/remove";
+    /// <summary>The git state of one branch workspace: head, uncommitted and unpushed work, running sessions (<see cref="CapabilityWorkspacesV2"/>).</summary>
+    public const string WorkspaceStatus = "workspace/status";
+    /// <summary>Clones a repository into the host's default repository folder and adds it as a project (<see cref="CapabilityWorkspacesV2"/>).</summary>
+    public const string RepoClone = "repo/clone";
+    /// <summary>The branch and tag tips of a project's repository, so a client sends only the commits it lacks (<see cref="CapabilityWorkspacesV2"/>).</summary>
+    public const string RepoHaveRefs = "repo/haveRefs";
+    /// <summary>Opens a binary channel that writes a git bundle into the host's temporary folder (<see cref="CapabilityWorkspacesV2"/>).</summary>
+    public const string RepoBundleStream = "repo/bundleStream";
+    /// <summary>Completes a <see cref="RepoBundleStream"/> and answers the upload's id.</summary>
+    public const string RepoBundleFinish = "repo/bundleFinish";
+    /// <summary>Fetches an uploaded bundle into a project (<c>refs/octopus/incoming/*</c>), or clones a new project from it.</summary>
+    public const string RepoImportBundle = "repo/importBundle";
+    /// <summary>
+    /// Bundles a branch workspace's new commits for the client (optionally committing its uncommitted work first);
+    /// read with <see cref="RepoBundleRead"/> (<see cref="CapabilityWorkspacesV2"/>).
+    /// </summary>
+    public const string WorkspaceExport = "workspace/export";
+    /// <summary>Streams a bundle made by <see cref="WorkspaceExport"/> to the client, then deletes it.</summary>
+    public const string RepoBundleRead = "repo/bundleRead";
     public const string AgentCatalog = "agent/catalog";
     public const string SessionAttach = "session/attach";
     public const string SessionDetach = "session/detach";
@@ -174,6 +195,12 @@ public static class RemoteMethods
     public const string CapabilityCollabStopReasons = "collab.stopReasons";
     /// <summary>The host exposes branch workspaces (<see cref="WorkspaceOptions"/>, <see cref="WorkspaceCreate"/>, and workspace ids on items).</summary>
     public const string CapabilityWorkspaces = "workspaces";
+    /// <summary>
+    /// Branch workspaces made for another computer's projects (design/27-跨设备分支工作区与设备智能体.md): repository
+    /// identity on projects, base commit / delegated flag / origin on create, fetch before options,
+    /// <see cref="WorkspaceRemove"/> and <see cref="WorkspaceStatus"/>. Implies <see cref="CapabilityWorkspaces"/>.
+    /// </summary>
+    public const string CapabilityWorkspacesV2 = "workspaces.v2";
     /// <summary>The host takes pictures for its sessions (<see cref="FsUpload"/>).</summary>
     public const string CapabilityUpload = "fs.upload";
     /// <summary>The host answers <see cref="SystemMetrics"/>.</summary>
@@ -235,9 +262,14 @@ public static class RemoteMethods
     /// <summary>The most bytes of one picture sent with <see cref="FsUpload"/> or <see cref="FsUploadStream"/>.</summary>
     public const long UploadMaxBytes = 20 * 1024 * 1024;
 
+    /// <summary>The most bytes of one git bundle sent with <see cref="RepoBundleStream"/>.</summary>
+    public const long BundleMaxBytes = 2L * 1024 * 1024 * 1024;
+
     public const int NotFound = -33010;
     public const int NotAllowed = -33002;
     public const int StartFailed = -33020;
+    /// <summary>A git command on the host failed (clone, bundle import); the message has git's words.</summary>
+    public const int GitFailed = -33030;
 }
 
 /// <summary>What a terminal's record frame says (after its 8 bytes of position).</summary>
@@ -310,6 +342,13 @@ public sealed class ProjectMessage
     public string? GroupId { get; set; }
     /// <summary>Isolated branch worktree workspaces belonging to this project.</summary>
     public List<WorkspaceMessage>? Workspaces { get; set; }
+    /// <summary>
+    /// The repository's identity across computers: the <c>origin</c> remote normalized to <c>host/owner/name</c>
+    /// (see <c>RepoIdentity</c>); null when not a git repository or it has no origin (workspaces.v2).
+    /// </summary>
+    public string? RepoKey { get; set; }
+    /// <summary>The <c>origin</c> URL without any user name or password in it (workspaces.v2).</summary>
+    public string? OriginUrl { get; set; }
 }
 
 /// <summary>One isolated git worktree workspace of a project on the host.</summary>
@@ -324,6 +363,13 @@ public sealed class WorkspaceMessage
     public string? TaskKey { get; set; }
     public string? TaskTitle { get; set; }
     public string? TaskUrl { get; set; }
+    /// <summary>The ref (or commit) the branch was made from; null when unknown (workspaces.v2).</summary>
+    public string? BaseRef { get; set; }
+    /// <summary>Made for a delegated task: kept by cleanup while it holds unmerged work (workspaces.v2).</summary>
+    public bool IsDelegated { get; set; }
+    /// <summary>The device that asked for it, when another computer did (workspaces.v2).</summary>
+    public string? OriginDevice { get; set; }
+    public DateTimeOffset? CreatedAt { get; set; }
 }
 
 public sealed class WorkspaceBranchMessage
@@ -331,6 +377,8 @@ public sealed class WorkspaceBranchMessage
     public string Name { get; set; } = "";
     public bool IsRemote { get; set; }
     public bool IsCurrent { get; set; }
+    /// <summary>Abbreviated commit of the branch tip (workspaces.v2).</summary>
+    public string? ShortHash { get; set; }
     /// <summary>Where this branch is already checked out, or null when free to use in a new worktree.</summary>
     public string? OccupiedBy { get; set; }
 }
@@ -359,6 +407,142 @@ public sealed class WorkspaceOptionsMessage
     public List<WorkspaceTaskOptionMessage> PullRequests { get; set; } = [];
 }
 
+/// <summary>Asks for <see cref="WorkspaceOptionsMessage"/>; a host without workspaces.v2 reads only the project id.</summary>
+public sealed class WorkspaceOptionsRequestMessage
+{
+    public string ProjectId { get; set; } = "";
+    /// <summary>Runs a non-interactive <c>git fetch</c> first so remote branches are current.</summary>
+    public bool Fetch { get; set; }
+}
+
+public sealed class RemoveWorkspaceMessage
+{
+    public string ProjectId { get; set; } = "";
+    public string WorkspaceId { get; set; } = "";
+    /// <summary>Removes even with uncommitted changes or running sessions (which are closed).</summary>
+    public bool Force { get; set; }
+    /// <summary>Also deletes the branch when it is merged (never one still checked out elsewhere).</summary>
+    public bool DeleteBranch { get; set; }
+}
+
+public sealed class RemoveWorkspaceResultMessage
+{
+    /// <summary>False when the host kept it: then <see cref="Status"/> says why and a forced call is needed.</summary>
+    public bool Removed { get; set; }
+    public bool BranchDeleted { get; set; }
+    public WorkspaceStatusMessage? Status { get; set; }
+}
+
+public sealed class WorkspaceRefMessage
+{
+    public string ProjectId { get; set; } = "";
+    public string WorkspaceId { get; set; } = "";
+}
+
+public sealed class WorkspaceStatusMessage
+{
+    /// <summary>False when the worktree's folder is gone.</summary>
+    public bool Exists { get; set; }
+    public string? Branch { get; set; }
+    public string? HeadSha { get; set; }
+    /// <summary>Files with uncommitted (or untracked) changes.</summary>
+    public int ChangedFiles { get; set; }
+    /// <summary>Commits ahead of the branch's upstream; with no upstream, -1.</summary>
+    public int Ahead { get; set; }
+    /// <summary>Terminals and agents of the workspace that are running.</summary>
+    public int RunningItems { get; set; }
+}
+
+/// <summary>Asks the host to clone <see cref="Url"/> (its own credentials) and add the clone as a project.</summary>
+public sealed class RepoCloneMessage
+{
+    public string Url { get; set; } = "";
+    /// <summary>The folder's name under the host's repository folder; the repository's name when empty.</summary>
+    public string Name { get; set; } = "";
+    /// <summary>A folder of the host to clone into instead (must not exist or be empty).</summary>
+    public string? TargetDirectory { get; set; }
+}
+
+public sealed class RepoRefsRequestMessage
+{
+    public string ProjectId { get; set; } = "";
+}
+
+public sealed class RepoRefMessage
+{
+    /// <summary>The full ref (<c>refs/heads/main</c>, <c>refs/remotes/origin/main</c>, <c>refs/tags/v1</c>).</summary>
+    public string Name { get; set; } = "";
+    public string Sha { get; set; } = "";
+}
+
+public sealed class RepoRefsMessage
+{
+    public List<RepoRefMessage> Refs { get; set; } = [];
+}
+
+/// <summary>Opens <see cref="Channel"/> to receive a bundle of <see cref="Size"/> bytes.</summary>
+public sealed class RepoBundleStreamMessage
+{
+    public uint Channel { get; set; }
+    public long Size { get; set; }
+}
+
+public sealed class RepoBundleUploadedMessage
+{
+    public string UploadId { get; set; } = "";
+}
+
+public sealed class RepoImportBundleMessage
+{
+    /// <summary>The project to fetch the bundle into; empty with <see cref="CloneAs"/> to make a new one.</summary>
+    public string ProjectId { get; set; } = "";
+    public string UploadId { get; set; } = "";
+    /// <summary>Clones a new project from the bundle under this folder name (seeding a repository the host cannot clone).</summary>
+    public string? CloneAs { get; set; }
+    /// <summary>The origin the seeded clone points at afterwards (without credentials).</summary>
+    public string? OriginUrl { get; set; }
+}
+
+public sealed class WorkspaceExportRequestMessage
+{
+    public string ProjectId { get; set; } = "";
+    public string WorkspaceId { get; set; } = "";
+    /// <summary>Commit the worktree's uncommitted (and untracked) changes first, so they come along.</summary>
+    public bool CommitDirty { get; set; }
+    public string? CommitMessage { get; set; }
+    /// <summary>Commits the client already has (its branch tips): the bundle leaves out what they reach.</summary>
+    public List<string> Known { get; set; } = [];
+}
+
+public sealed class WorkspaceExportMessage
+{
+    public string Branch { get; set; } = "";
+    public string HeadSha { get; set; } = "";
+    /// <summary>The commit the workspace was made from, when the host knows it.</summary>
+    public string? BaseSha { get; set; }
+    /// <summary>The bundle to read with <see cref="RemoteMethods.RepoBundleRead"/>; null when the client already has every commit.</summary>
+    public string? UploadId { get; set; }
+    public long Size { get; set; }
+    /// <summary>Uncommitted work was committed for the export.</summary>
+    public bool Committed { get; set; }
+    /// <summary>Files still uncommitted in the worktree (left behind: not asked to commit them).</summary>
+    public int ChangedFiles { get; set; }
+    /// <summary><c>git diff --shortstat base..head</c>.</summary>
+    public string? DiffStat { get; set; }
+}
+
+public sealed class RepoBundleReadMessage
+{
+    public string UploadId { get; set; } = "";
+    public uint Channel { get; set; }
+}
+
+public sealed class RepoImportResultMessage
+{
+    /// <summary>The project the bundle went into (the new one when cloned).</summary>
+    public ProjectMessage? Project { get; set; }
+}
+
 public sealed class CreateWorkspaceMessage
 {
     public string ProjectId { get; set; } = "";
@@ -372,6 +556,13 @@ public sealed class CreateWorkspaceMessage
     public string? TaskTitle { get; set; }
     public string? TaskUrl { get; set; }
     public string? TaskBody { get; set; }
+    /// <summary>Exact commit to branch from; wins over <see cref="BaseRef"/> (workspaces.v2).</summary>
+    public string? BaseCommit { get; set; }
+    /// <summary>Made for a delegated task (workspaces.v2).</summary>
+    public bool IsDelegated { get; set; }
+    /// <summary>The device and session that asked for it, shown on the host (workspaces.v2).</summary>
+    public string? OriginDevice { get; set; }
+    public string? OriginSession { get; set; }
 }
 
 /// <summary>One Desktop project group synced over the remote protocol (<see cref="RemoteMethods.CapabilityProjectGroups"/>).</summary>
@@ -520,6 +711,13 @@ public sealed class RenameItemMessage
     public string ItemId { get; set; } = "";
     /// <summary>Null or empty goes back to the item's own title.</summary>
     public string? Title { get; set; }
+}
+
+/// <summary>Parameters for <see cref="RemoteMethods.AgentCatalog"/>; empty JSON (<c>{}</c>) defaults <see cref="Rescan"/> to false.</summary>
+public sealed class AgentCatalogRequestMessage
+{
+    /// <summary>When true, asks the host to re-scan installed agents (including refreshing its login environment) before returning the list.</summary>
+    public bool Rescan { get; set; }
 }
 
 /// <summary>An agent that is installed and enabled on the host, with what can be chosen when starting it.</summary>

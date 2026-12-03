@@ -3,6 +3,7 @@ using Avalonia;
 using Avalonia.Media;
 using Avalonia.Media.Imaging;
 using Avalonia.Platform;
+using Avalonia.Threading;
 using TKCode.Terminal.Avalonia;
 
 namespace Octopus.Terminal.Avalonia.InlineImages;
@@ -17,7 +18,9 @@ public sealed class TerminalInlineImageLayer : ITerminalRenderLayer, IDisposable
 
     private readonly Func<TerminalInlineImageStore?> _storeProvider;
     private readonly Func<bool> _enabledProvider;
+    private readonly Action? _requestInvalidate;
     private readonly Dictionary<uint, CachedBitmap> _bitmaps = [];
+    private readonly HashSet<uint> _decodingIds = [];
     private readonly HashSet<uint> _activeIds = [];
     private TerminalInlineImageStore? _cachedStore;
     private long _cachedVersion = -1;
@@ -35,11 +38,13 @@ public sealed class TerminalInlineImageLayer : ITerminalRenderLayer, IDisposable
     public TerminalInlineImageLayer(
         TerminalLayerPlacement placement,
         Func<TerminalInlineImageStore?> storeProvider,
-        Func<bool> enabledProvider)
+        Func<bool> enabledProvider,
+        Action? requestInvalidate = null)
     {
         Placement = placement;
         _storeProvider = storeProvider;
         _enabledProvider = enabledProvider;
+        _requestInvalidate = requestInvalidate;
     }
 
     public TerminalLayerPlacement Placement { get; }
@@ -200,6 +205,55 @@ public sealed class TerminalInlineImageLayer : ITerminalRenderLayer, IDisposable
             _bitmaps.Remove(img.ImageId);
         }
 
+        // Offload encoded PNG/JPEG/WebP decoding to the thread pool when an invalidation callback is wired
+        // so scrolling a multi-MB inline image into view never freezes the UI render pass.
+        if (_requestInvalidate is not null && img.Format == TerminalInlineImageFormat.Encoded)
+        {
+            if (_decodingIds.Add(img.ImageId))
+            {
+                var imageId = img.ImageId;
+                _ = Task.Run(() => DecodeEncodedImageAsync(store, img, imageId));
+            }
+            return null;
+        }
+
+        return DecodeSynchronously(store, img);
+    }
+
+    private void DecodeEncodedImageAsync(TerminalInlineImageStore store, TerminalInlineImageData img, uint imageId)
+    {
+        Bitmap? decoded = null;
+        try
+        {
+            using var ms = new MemoryStream(img.Bytes, writable: false);
+            decoded = new Bitmap(ms);
+        }
+        catch
+        {
+            decoded?.Dispose();
+            decoded = null;
+        }
+
+        Dispatcher.UIThread.Post(() =>
+        {
+            _decodingIds.Remove(imageId);
+            if (_disposed || decoded is null)
+            {
+                decoded?.Dispose();
+                return;
+            }
+            if (!store.ReportDecodedImageSize(img, decoded.PixelSize.Width, decoded.PixelSize.Height))
+            {
+                decoded.Dispose();
+                return;
+            }
+            StoreBitmap(img, decoded);
+            _requestInvalidate?.Invoke();
+        }, DispatcherPriority.Render);
+    }
+
+    private Bitmap? DecodeSynchronously(TerminalInlineImageStore store, TerminalInlineImageData img)
+    {
         Bitmap? decoded = null;
         try
         {
@@ -240,6 +294,16 @@ public sealed class TerminalInlineImageLayer : ITerminalRenderLayer, IDisposable
             decoded.Dispose();
             return null;
         }
+        StoreBitmap(img, decoded);
+        return decoded;
+    }
+
+    private void StoreBitmap(TerminalInlineImageData img, Bitmap decoded)
+    {
+        if (_bitmaps.TryGetValue(img.ImageId, out var existing))
+        {
+            existing.Bitmap.Dispose();
+        }
         _bitmaps[img.ImageId] = new CachedBitmap(img, decoded) { LastUsed = ++_accessClock };
 
         while (_bitmaps.Count > MaxCachedBitmaps)
@@ -257,8 +321,6 @@ public sealed class TerminalInlineImageLayer : ITerminalRenderLayer, IDisposable
             if (oldestId == 0 || !_bitmaps.Remove(oldestId, out var evicted)) break;
             evicted.Bitmap.Dispose();
         }
-
-        return decoded;
     }
 
     private void PruneUnusedBitmaps(HashSet<uint> activeIds)

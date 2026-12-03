@@ -99,13 +99,16 @@ public class AntiFreezeTests
             Assert.Null(TopLevel.GetTopLevel(page.FindControl<Control>("AccountTabContent")!));
             Assert.False(page.FindControl<Control>("AccountTabContent")!.IsEffectivelyVisible);
 
-            // Switch to Tab 3 (Me): only AccountTabContent is mounted; Settings & Diagnostics rows are cleanly located in Me tab.
+            // Switch to Tab 3 (Me): AccountTabContent mounts lazily while previously visited ActivityTabContent stays
+            // hidden (zero-detach avoids Avalonia style re-evaluation storms on tab back-switches) and unvisited tabs stay detached.
             hosts.SelectedTab = HostsViewModel.TabAccount;
             Phone.Pump();
             Assert.Same(page.FindControl<Control>("AccountTabContent"), page.ActiveTabView);
             Assert.NotNull(TopLevel.GetTopLevel(page.FindControl<Control>("AccountTabContent")!));
-            Assert.Null(TopLevel.GetTopLevel(page.FindControl<Control>("ActivityTabContent")!));
+            Assert.NotNull(TopLevel.GetTopLevel(page.FindControl<Control>("ActivityTabContent")!));
+            Assert.False(page.FindControl<Control>("ActivityTabContent")!.IsVisible);
             Assert.False(page.FindControl<Control>("ActivityTabContent")!.IsEffectivelyVisible);
+            Assert.Null(TopLevel.GetTopLevel(page.FindControl<Control>("HostsTabContent")!));
             Assert.Null(page.FindControl<Control>("NavSettingsButton"));
             Assert.True(page.FindControl<Control>("MeSettingsRow")!.IsEffectivelyVisible);
             Assert.True(page.FindControl<Control>("MeDiagnosticsRow")!.IsEffectivelyVisible);

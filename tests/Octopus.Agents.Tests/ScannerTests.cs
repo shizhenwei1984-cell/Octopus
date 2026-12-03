@@ -251,4 +251,79 @@ public class ScannerTests
         Assert.Equal(2, runner.Calls.Count);
         Assert.Equal("2.0.0", Assert.Single(r3.Installations).Version);
     }
+
+    [Fact]
+    public async Task Rescan_refreshes_login_environment_and_discovers_newly_installed_agent()
+    {
+        using var dir = new TempDir();
+        var env = new MutableLoginEnvironment("/usr/bin");
+        var locator = new PathAwareLocator(new() { ["/opt/custom-bin"] = ["gemini"] });
+        var runner = new FakeRunner((_, _, _) => new ProcessResult(0, "0.4.2", "", false));
+        var scanner = new AgentScanner(new FixedCatalog(Def("gemini", ["gemini"])), locator, runner, env, new TestPaths(dir.Path), () => []);
+
+        var first = await scanner.ScanAsync();
+        Assert.Empty(first.Installations);
+        Assert.Equal(1, env.GetCalls);
+        Assert.Equal(0, env.RefreshCalls);
+
+        // User installs an agent into a directory added to their shell profile PATH.
+        env.NextPath = "/opt/custom-bin:/usr/bin";
+        var second = await scanner.ScanAsync();
+        Assert.Equal(1, env.RefreshCalls);
+        var found = Assert.Single(second.Installations);
+        Assert.Equal("gemini", found.AgentId);
+        Assert.Equal("0.4.2", found.Version);
+    }
+
+    [Fact]
+    public void AgentSearchPaths_includes_unix_fnm_dir_when_set()
+    {
+        var fnmNodeBin = Path.Combine("/usr/local/share/octo-tools/fnm", "node-versions", "v22.14.0", "installation", "bin");
+        var dirs = AgentSearchPaths.Compute(
+            "/home/octo",
+            isWindows: false,
+            name => name == "FNM_DIR" ? "/usr/local/share/octo-tools/fnm" : null,
+            d => d == fnmNodeBin,
+            root => root == Path.Combine("/usr/local/share/octo-tools/fnm", "node-versions")
+                ? [Path.Combine("/usr/local/share/octo-tools/fnm", "node-versions", "v22.14.0")]
+                : []);
+        Assert.Contains(fnmNodeBin, dirs);
+    }
+
+    private sealed class MutableLoginEnvironment(string initialPath) : ILoginEnvironment
+    {
+        private string _cachedPath = initialPath;
+        public string NextPath { get; set; } = initialPath;
+        public int GetCalls { get; private set; }
+        public int RefreshCalls { get; private set; }
+
+        public Task<IReadOnlyDictionary<string, string>> GetAsync(CancellationToken cancellationToken = default)
+        {
+            GetCalls++;
+            return Task.FromResult<IReadOnlyDictionary<string, string>>(new Dictionary<string, string> { ["PATH"] = _cachedPath, ["HOME"] = "/home/x" });
+        }
+
+        public Task<IReadOnlyDictionary<string, string>> RefreshAsync(CancellationToken cancellationToken = default)
+        {
+            RefreshCalls++;
+            _cachedPath = NextPath;
+            return Task.FromResult<IReadOnlyDictionary<string, string>>(new Dictionary<string, string> { ["PATH"] = _cachedPath, ["HOME"] = "/home/x" });
+        }
+    }
+
+    private sealed class PathAwareLocator(Dictionary<string, string[]> binariesByDir) : IExecutableLocator
+    {
+        public IReadOnlyList<string> FindAll(string name, string? pathVariable)
+        {
+            var matches = new List<string>();
+            foreach (var dir in (pathVariable ?? "").Split(Path.PathSeparator, StringSplitOptions.RemoveEmptyEntries))
+            {
+                if (binariesByDir.TryGetValue(dir, out var names) && names.Contains(name, StringComparer.Ordinal))
+                {
+                    matches.Add(Path.Combine(dir, name));
+                }
+            }
+            return matches;
+        }
+    }
 }

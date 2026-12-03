@@ -905,6 +905,8 @@
     <unit id="ConversationCopyMessage"><segment><source>Copy message</source></segment></unit>
     <unit id="ConversationSelectText"><segment><source>Select text</source></segment></unit>
     <unit id="ConversationCopyAll"><segment><source>Copy all</source></segment></unit>
+    <unit id="ConversationQuote"><segment><source>Quote</source></segment></unit>
+    <unit id="ConversationRemoveQuote"><segment><source>Remove quote</source></segment></unit>
     <unit id="ConversationPlusMenu"><segment><source>More</source></segment></unit>
     <unit id="ConversationExpandComposer"><segment><source>Expand input</source></segment></unit>
     <unit id="ConversationCollapseComposer"><segment><source>Collapse input</source></segment></unit>

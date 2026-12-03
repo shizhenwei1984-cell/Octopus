@@ -33,7 +33,6 @@ public sealed partial class AgentLaunchViewModel : ObservableObject, IDisposable
     private readonly IReadOnlyList<AgentAccountRecord> _accounts;
     private readonly IReadOnlyList<ModelProviderRecord> _providers;
     private readonly bool _isRemoteHostProject;
-    private readonly bool _requireTunnelProvider;
     private readonly string _permissionId;
     private readonly string? _initialModelId;
     private int _discoverGeneration;
@@ -57,7 +56,6 @@ public sealed partial class AgentLaunchViewModel : ObservableObject, IDisposable
         bool isRemoteHostProject = false,
         Action<PinnedLaunchPreset>? onPin = null,
         Action? onOpenProviders = null,
-        bool requireTunnelProvider = false,
         string? sandboxNotice = null,
         string? globalDefaultModel = null)
     {
@@ -70,7 +68,6 @@ public sealed partial class AgentLaunchViewModel : ObservableObject, IDisposable
         _accounts = accounts ?? [];
         _providers = compatibleProviders ?? [];
         _isRemoteHostProject = isRemoteHostProject;
-        _requireTunnelProvider = requireTunnelProvider;
         _onPin = onPin;
         _onOpenProviders = onOpenProviders;
         SandboxNotice = sandboxNotice ?? "";
@@ -233,10 +230,6 @@ public sealed partial class AgentLaunchViewModel : ObservableObject, IDisposable
         {
             var acc = _accounts.FirstOrDefault(a => a.Id == preferredAccountId) ?? _accounts[0];
             return AgentBackendRefs.Account(acc.Id);
-        }
-        if (_isRemoteHostProject && _requireTunnelProvider && _providers.Count > 0)
-        {
-            return AgentBackendRefs.Tunnel(_providers[0].Id);
         }
         return "";
     }
@@ -466,10 +459,7 @@ public sealed partial class AgentLaunchViewModel : ObservableObject, IDisposable
         if (_isRemoteHostProject)
         {
             var tunnelGroup = AppLangResources.Get(AppLangResourceKind.BackendRemoteTunnelGroup);
-            if (!_requireTunnelProvider)
-            {
-                BackendOptions.Add(new SelectOption("", AppLangResources.Get(AppLangResourceKind.BackendFollowGlobal)));
-            }
+            BackendOptions.Add(new SelectOption("", AppLangResources.Get(AppLangResourceKind.BackendFollowGlobal)));
             foreach (var provider in _providers)
             {
                 BackendOptions.Add(new SelectOption(AgentBackendRefs.Tunnel(provider.Id), $"⚡ {provider.Name}")

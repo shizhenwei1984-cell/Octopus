@@ -30,7 +30,9 @@ public sealed record CreateWorkspaceRequest(
     string? CustomBaseDirectory = null,
     string? SandboxProfileIdOverride = null,
     SandboxNetworkPolicy? SandboxNetworkOverride = null,
-    SandboxGitMountMode? SandboxGitMountOverride = null);
+    SandboxGitMountMode? SandboxGitMountOverride = null,
+    string? DeviceHostId = null,
+    bool IsDelegated = false);
 
 public sealed record CreateWorkspaceResult(bool Succeeded, ProjectWorkspace? Workspace = null, string? Error = null);
 
@@ -80,6 +82,14 @@ public interface IWorkspaceManager
     /// <summary>Confirms with the user (warning on uncommitted changes or open tabs), closes workspace tabs, removes the worktree and updates the project.</summary>
     Task<bool> RemoveWithConfirmAsync(Project project, ProjectWorkspace workspace, CancellationToken cancellationToken = default);
 
+    /// <summary>
+    /// Brings a workspace on another computer back here (design/27 P3): asks about its uncommitted work, lands its
+    /// commits as <c>octopus/device/&lt;device&gt;/&lt;branch&gt;</c>, then offers to merge them into the project's
+    /// checkout, apply them as uncommitted changes, or keep only the branch. Returns the local branch, or null.
+    /// </summary>
+    Task<string?> FetchBackFromDeviceAsync(Project project, ProjectWorkspace workspace, CancellationToken cancellationToken = default) =>
+        Task.FromResult<string?>(null);
+
     /// <summary>Removes a worktree without prompting (used internally and in tests).</summary>
     Task<GitCommandResult> RemoveAsync(Project project, ProjectWorkspace workspace, bool force = false, CancellationToken cancellationToken = default);
 
@@ -110,7 +120,8 @@ public sealed class WorkspaceManager(
     ISettingsStore settings,
     PathComparer paths,
     WorkspaceRootOptions? options = null,
-    ISandboxManager? sandboxes = null) : IWorkspaceManager
+    ISandboxManager? sandboxes = null,
+    IDeviceWorkspaceOperations? devices = null) : IWorkspaceManager
 {
     public string HomeDirectory => string.IsNullOrWhiteSpace(options?.HomeDirectory)
         ? Environment.GetFolderPath(Environment.SpecialFolder.UserProfile)
@@ -175,6 +186,9 @@ public sealed class WorkspaceManager(
         // instead of being silently deleted (e.g. after relocating a project whose old worktree path is gone).
         foreach (var ws in project.Workspaces.ToList())
         {
+            // A worktree of another computer is not in this repository's list and its folder is not here: it is kept
+            // in line by the device sync (RemoteProjects), never dropped as "removed externally" (design/27 §5.2).
+            if (ws.IsOnOtherDevice()) continue;
             if (actualByPath.TryGetValue(NormalizeReal(ws.Path), out var matched) || actualByPath.TryGetValue(ws.Path, out matched))
             {
                 // Cleanup uses the registered delegation branch to detect a different worktree at the same path.
@@ -219,7 +233,7 @@ public sealed class WorkspaceManager(
             {
                 continue;
             }
-            if (project.Workspaces.Any(w => paths.Equals(NormalizeReal(w.Path), wtReal) || paths.Equals(w.Path, wt.Path)))
+            if (project.Workspaces.Any(w => !w.IsOnOtherDevice() && (paths.Equals(NormalizeReal(w.Path), wtReal) || paths.Equals(w.Path, wt.Path))))
             {
                 continue;
             }
@@ -264,6 +278,7 @@ public sealed class WorkspaceManager(
                 branch => ComputeWorkspacePath(project, branch),
                 HomeDirectory,
                 DefaultAgentDisplayName(),
+                devices?.ListDevices() ?? [],
                 previous,
                 error));
             if (choice is null) return null;
@@ -278,6 +293,16 @@ public sealed class WorkspaceManager(
 
     public async Task<CreateWorkspaceResult> CreateAsync(Project project, CreateWorkspaceRequest request, CancellationToken cancellationToken = default)
     {
+        if (request.DeviceHostId is { Length: > 0 } hostId)
+        {
+            if (devices is null) return new CreateWorkspaceResult(false, Error: "Workspaces on other computers are not available.");
+            var onDevice = await devices.CreateAsync(project, hostId, request, cancellationToken: cancellationToken).ConfigureAwait(false);
+            if (onDevice is { Succeeded: true, Workspace: { } made })
+            {
+                await RunOnUiAsync(() => LaunchInitialItem(made, request));
+            }
+            return onDevice;
+        }
         if (!ProjectLocation.IsOnThisComputer(project) || !Directory.Exists(project.Path))
         {
             return new CreateWorkspaceResult(false, Error: "Branch workspaces are only available for local projects.");
@@ -370,6 +395,10 @@ public sealed class WorkspaceManager(
 
     public async Task<bool> RemoveWithConfirmAsync(Project project, ProjectWorkspace workspace, CancellationToken cancellationToken = default)
     {
+        if (workspace.IsOnOtherDevice())
+        {
+            return await RemoveOnDeviceWithConfirmAsync(project, workspace, cancellationToken);
+        }
         var dirtyCount = 0;
         if (Directory.Exists(workspace.Path))
         {
@@ -410,6 +439,113 @@ public sealed class WorkspaceManager(
         return true;
     }
 
+    public async Task<string?> FetchBackFromDeviceAsync(Project project, ProjectWorkspace workspace, CancellationToken cancellationToken = default)
+    {
+        if (devices is null || workspace.Device is not { } device) return null;
+        static string T(string zh, string en) => Octopus.App.Plugins.PluginText.Get(zh, en);
+        var title = T($"取回「{workspace.DisplayName}」", $"Fetch \"{workspace.DisplayName}\"");
+        var ok = AppLangResources.Get(AppLangResourceKind.CloseItem);
+
+        var status = await devices.GetStatusAsync(project, workspace, cancellationToken);
+        if (!status.Reachable || !status.Exists)
+        {
+            await dialogs.ConfirmAsync(title, status.Reachable
+                ? T($"「{device.HostName}」上已经没有这个工作区。", $"\"{device.HostName}\" no longer has this workspace.")
+                : T($"无法连接「{device.HostName}」（{status.Error}）。", $"Cannot reach \"{device.HostName}\" ({status.Error})."), ok);
+            return null;
+        }
+        var commitDirty = false;
+        if (status.ChangedFiles > 0)
+        {
+            var dirty = await dialogs.AskChoiceAsync(title,
+                T($"「{device.HostName}」上还有 {status.ChangedFiles} 个文件没有提交。",
+                  $"{status.ChangedFiles} files are uncommitted on \"{device.HostName}\"."),
+                [("committed", T("只取回已提交的", "Only committed work")), ("commit", T("提交后一起取回", "Commit them and fetch"))]);
+            if (dirty is null) return null;
+            commitDirty = dirty == "commit";
+        }
+
+        var fetched = await devices.FetchBackAsync(project, workspace, commitDirty, cancellationToken: cancellationToken);
+        if (!fetched.Succeeded || fetched.LocalBranch is not { } localBranch)
+        {
+            await dialogs.ConfirmAsync(title, fetched.Error ?? T("取回失败。", "Fetching failed."), ok);
+            return null;
+        }
+
+        var repoRoot = await git.FindRepositoryRootAsync(project.Path, cancellationToken) ?? project.Path;
+        var current = (await git.GetStatusAsync(repoRoot, cancellationToken))?.Branch ?? "HEAD";
+        var summary = string.IsNullOrWhiteSpace(fetched.DiffStat) ? "" : "\n" + fetched.DiffStat;
+        var choice = await dialogs.AskChoiceAsync(title,
+            T($"已取回到本机分支 {localBranch}。{summary}\n\n要放进当前的 {current} 吗？",
+              $"Fetched into the local branch {localBranch}.{summary}\n\nPut it into the current {current}?"),
+            [
+                ("keep", T("仅保留分支", "Keep the branch only")),
+                ("squash", T("应用为未提交更改", "Apply as uncommitted changes")),
+                ("merge", T("合并（保留提交）", "Merge (keep commits)")),
+            ]);
+        if (choice is null or "keep") return localBranch;
+
+        var merged = choice == "merge"
+            ? await git.MergeAsync(repoRoot, localBranch, cancellationToken)
+            : await git.SquashMergeAsync(repoRoot, localBranch, cancellationToken);
+        if (!merged.Succeeded)
+        {
+            var state = await git.GetOperationStateAsync(repoRoot, cancellationToken);
+            var conflicted = state.Kind != GitOperationKind.None;
+            await dialogs.ConfirmAsync(title, conflicted
+                ? T($"合并有冲突。成果已保存在分支 {localBranch}；请在 Git 面板里解决冲突，或中止合并。",
+                    $"The merge has conflicts. The work is kept in the branch {localBranch}; resolve them in the Git panel, or abort the merge.")
+                : T($"没有合并：{merged.Error}\n成果保存在分支 {localBranch}。", $"Not merged: {merged.Error}\nThe work is kept in the branch {localBranch}."), ok);
+        }
+        return localBranch;
+    }
+
+    /// <summary>
+    /// A workspace on another computer: its state is asked there, the person confirms, and that computer removes it.
+    /// When it cannot be reached, the person may forget the record here instead (the worktree stays there).
+    /// </summary>
+    private async Task<bool> RemoveOnDeviceWithConfirmAsync(Project project, ProjectWorkspace workspace, CancellationToken cancellationToken)
+    {
+        if (devices is null) return false;
+        var device = workspace.Device!;
+        var status = await devices.GetStatusAsync(project, workspace, cancellationToken);
+        var where = $"{device.HostName}:{workspace.Path}";
+        if (!status.Reachable)
+        {
+            var forget = await dialogs.ConfirmAsync(
+                AppLangResources.Format(AppLangResourceKind.WorkspaceRemoveTitle, workspace.DisplayName),
+                Octopus.App.Plugins.PluginText.Get(
+                    $"无法连接「{device.HostName}」（{status.Error}）。\n\n只移除本机记录？设备上的 worktree 不会被删除：\n{where}",
+                    $"Cannot reach \"{device.HostName}\" ({status.Error}).\n\nRemove only the record here? The worktree on that device stays:\n{where}"),
+                Octopus.App.Plugins.PluginText.Get("仅移除记录", "Remove record only"),
+                isDanger: true);
+            if (forget) await devices.ForgetAsync(project, workspace);
+            return forget;
+        }
+
+        var lines = new List<string>
+        {
+            AppLangResources.Format(AppLangResourceKind.WorkspaceRemoveBody, where),
+        };
+        if (status.RunningItems > 0) lines.Add(AppLangResources.Format(AppLangResourceKind.WorkspaceRemoveRunningWarning, status.RunningItems));
+        if (status.ChangedFiles > 0) lines.Add(AppLangResources.Format(AppLangResourceKind.WorkspaceRemoveDirtyWarning, status.ChangedFiles));
+        var force = status.ChangedFiles > 0 || status.RunningItems > 0;
+        var confirmed = await dialogs.ConfirmAsync(
+            AppLangResources.Format(AppLangResourceKind.WorkspaceRemoveTitle, workspace.DisplayName),
+            string.Join("\n\n", lines),
+            AppLangResources.Get(force ? AppLangResourceKind.WorkspaceRemoveForceConfirm : AppLangResourceKind.WorkspaceRemoveConfirm),
+            isDanger: true);
+        if (!confirmed) return false;
+
+        var removal = await devices.RemoveAsync(project, workspace, force, deleteBranch: false, cancellationToken);
+        if (removal.Removed) return true;
+        await dialogs.ConfirmAsync(
+            AppLangResources.Get(AppLangResourceKind.WorkspaceRemoveFailedTitle),
+            removal.Error ?? Octopus.App.Plugins.PluginText.Get("设备上的工作区有新的改动或正在运行的会话，已保留。", "The workspace got new changes or running sessions on that device and was kept."),
+            AppLangResources.Get(AppLangResourceKind.CloseItem));
+        return false;
+    }
+
     public async Task<GitCommandResult> RemoveAsync(Project project, ProjectWorkspace workspace, bool force = false, CancellationToken cancellationToken = default)
     {
         var result = await RemoveWorkspaceAsync(project, workspace, force, deleteBranch: false, forceDeleteBranch: false, cancellationToken).ConfigureAwait(false);
@@ -424,6 +560,14 @@ public sealed class WorkspaceManager(
         bool forceDeleteBranch = false,
         CancellationToken cancellationToken = default)
     {
+        if (workspace.IsOnOtherDevice())
+        {
+            if (devices is null) return new RemoveWorkspaceResult(false, false, "Workspaces on other computers are not available.");
+            var removal = await devices.RemoveAsync(project, workspace, force, deleteBranch, cancellationToken).ConfigureAwait(false);
+            return removal.Removed
+                ? new RemoveWorkspaceResult(true, removal.BranchDeleted)
+                : new RemoveWorkspaceResult(false, false, removal.Error ?? "The device kept the workspace: it has changes or running sessions.");
+        }
         // Destroy any dedicated worktree sandbox before removing the directory so bind mounts are released cleanly.
         if (sandboxes is not null && (workspace.Sandbox is not null || project.Sandbox is { Enabled: true, WorktreeMode: SandboxWorktreeMode.PerWorktree }))
         {
@@ -537,7 +681,8 @@ public sealed class WorkspaceManager(
             other.Id != current.Id
             && ProjectLocation.IsOnThisComputer(other)
             && other.Workspaces.Any(w =>
-                Path.GetDirectoryName(Path.GetFullPath(w.Path)) is { } parent
+                !w.IsOnOtherDevice()
+                && Path.GetDirectoryName(Path.GetFullPath(w.Path)) is { } parent
                 && paths.Equals(parent, normalizedCandidate)));
     };
 

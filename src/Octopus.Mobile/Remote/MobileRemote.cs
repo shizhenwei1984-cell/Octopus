@@ -40,7 +40,9 @@ public sealed class MobileRemote : IDisposable
             Hello,
             _session)
         {
-            LlmProxy = new RemoteLlmProxyHandler(_cowork),
+            LlmProxy = new RemoteLlmProxyHandler(
+                _cowork,
+                grantStorePath: string.IsNullOrWhiteSpace(store.DataDirectory) ? null : Path.Combine(store.DataDirectory, "llm-grants.tsv")),
         };
         var markdownImageCacheDir = string.IsNullOrWhiteSpace(store.DataDirectory)
             ? null

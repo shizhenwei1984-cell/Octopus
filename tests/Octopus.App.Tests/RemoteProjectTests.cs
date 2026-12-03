@@ -252,6 +252,31 @@ public class RemoteProjectTests
         await Until(() => other.Service.Connections.Count == 1, "the host sees the device come back");
         Assert.Equal(RemoteHostState.Connected, runtime.StateOf(hostId));
         Assert.True(Assert.Single(page.Hosts).IsConnected);
+
+        // The same paired host can also be disconnected and reconnected inline from the top-left device switcher.
+        var switcher = AppHost.Get<Octopus.App.Sidebar.DeviceSwitcherViewModel>();
+        var projects = AppHost.Get<IProjectService>();
+        projects.AddRemoteProject(hostId, "r-demo", "/code/demo", "Demo");
+        switcher.Rebuild();
+        var connectedEntry = Assert.Single(switcher.RemoteDevices, d => d.TargetId == hostId);
+        Assert.True(connectedEntry.CanDisconnectInline);
+        Assert.False(connectedEntry.CanConnectInline);
+
+        await Wait(connectedEntry.DisconnectCommand.ExecuteAsync(null));
+        await Until(() => runtime.StateOf(hostId) == RemoteHostState.Disconnected, "switcher disconnected host");
+        var disconnectedEntry = Assert.Single(switcher.RemoteDevices, d => d.TargetId == hostId);
+        Assert.True(disconnectedEntry.CanConnectInline);
+        Assert.False(disconnectedEntry.CanDisconnectInline);
+
+        await Wait(disconnectedEntry.ConnectCommand.ExecuteAsync(null));
+        await Until(() => runtime.StateOf(hostId) == RemoteHostState.Connected, "switcher reconnected host");
+        Assert.True(Assert.Single(switcher.RemoteDevices, d => d.TargetId == hostId).CanDisconnectInline);
+
+        // Removing the host from settings also removes its remote project references so no ghost host remains.
+        await Wait(page.RemoveCommand.ExecuteAsync(page.Hosts[0]));
+        Assert.Empty(page.Hosts);
+        Assert.DoesNotContain(projects.Projects, p => p.RemoteHost == hostId);
+        Assert.DoesNotContain(switcher.RemoteDevices, d => d.TargetId == hostId);
     }
 
     [AvaloniaFact]

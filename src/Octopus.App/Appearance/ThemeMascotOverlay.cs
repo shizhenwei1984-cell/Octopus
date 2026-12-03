@@ -54,22 +54,33 @@ public sealed class ThemeMascotOverlay : Control
         base.OnAttachedToVisualTree(e);
         _attached = true;
         PluginThemes.ActiveEffectsChanged += OnEffectsChanged;
+        _window = TopLevel.GetTopLevel(this) as Window;
+        _window?.PropertyChanged += OnWindowChanged;
+        Reload();
+    }
+
+    private void AttachAncestorsIfNeeded()
+    {
+        if (_ancestors.Count > 0 || !_attached || _effect is null) return;
         foreach (var ancestor in this.GetVisualAncestors())
         {
             _ancestors.Add(ancestor);
             ancestor.PropertyChanged += OnAncestorChanged;
         }
-        _window = TopLevel.GetTopLevel(this) as Window;
-        _window?.PropertyChanged += OnWindowChanged;
-        Reload();
+    }
+
+    private void DetachAncestors()
+    {
+        if (_ancestors.Count == 0) return;
+        foreach (var ancestor in _ancestors) ancestor.PropertyChanged -= OnAncestorChanged;
+        _ancestors.Clear();
     }
 
     protected override void OnDetachedFromVisualTree(VisualTreeAttachmentEventArgs e)
     {
         _attached = false;
         PluginThemes.ActiveEffectsChanged -= OnEffectsChanged;
-        foreach (var ancestor in _ancestors) ancestor.PropertyChanged -= OnAncestorChanged;
-        _ancestors.Clear();
+        DetachAncestors();
         _window?.PropertyChanged -= OnWindowChanged;
         _window = null;
         StopTimer();
@@ -101,7 +112,7 @@ public sealed class ThemeMascotOverlay : Control
 
     private void OnWindowChanged(object? sender, AvaloniaPropertyChangedEventArgs e)
     {
-        if (e.Property == Window.IsActiveProperty) UpdateTimer();
+        if (e.Property == Window.IsActiveProperty || e.Property == Window.WindowStateProperty) UpdateTimer();
     }
 
     private void OnEffectsChanged(object? sender, EventArgs e)
@@ -125,6 +136,7 @@ public sealed class ThemeMascotOverlay : Control
         var asset = PluginThemes.CurrentMascotAsset;
         if (_attached && _effect is not null && asset is not null)
         {
+            AttachAncestorsIfNeeded();
             try
             {
                 var file = new FileInfo(asset.Path);
@@ -150,6 +162,7 @@ public sealed class ThemeMascotOverlay : Control
         }
         else
         {
+            DetachAncestors();
             ReleaseAnimation();
         }
 
@@ -169,7 +182,7 @@ public sealed class ThemeMascotOverlay : Control
 
     private void UpdateTimer()
     {
-        if (!_attached || !IsEffectivelyVisible || PluginThemes.IsReduceMotionEnabled || _animation is null || _effect is not { Opacity: > 0 }
+        if (!_attached || !IsEffectivelyVisible || _window?.WindowState == WindowState.Minimized || PluginThemes.IsReduceMotionEnabled || _animation is null || _effect is not { Opacity: > 0 }
             || (_speed == 0 && _targetSpeed == 0))
         {
             StopTimer();
@@ -268,10 +281,28 @@ public sealed class ThemeMascotOverlay : Control
             if (feature is null) return;
             using var lease = feature.Lease();
             var canvas = lease.SkCanvas;
-            using var paint = new SKPaint { Color = SKColors.White.WithAlpha((byte)Math.Round(255 * _effect.Opacity * lease.CurrentOpacity)) };
-            if (ThemeColor.TryParse(_effect.Tint, out var tint))
-                paint.ColorFilter = SKColorFilter.CreateBlendMode(new SKColor(tint.R, tint.G, tint.B, tint.A), SKBlendMode.SrcIn);
             var rect = new SKRect((float)Bounds.X, (float)Bounds.Y, (float)Bounds.Right, (float)Bounds.Bottom);
+            var effectiveOpacity = _effect.Opacity * lease.CurrentOpacity;
+            var hasTint = ThemeColor.TryParse(_effect.Tint, out var tint);
+            var needsLayer = hasTint || effectiveOpacity < 0.995;
+            if (!needsLayer)
+            {
+                canvas.Save();
+                try
+                {
+                    canvas.ClipRect(rect);
+                    lock (_handle.Gate)
+                    {
+                        _handle.Animation.SeekFrameTime(_seconds);
+                        _handle.Animation.Render(canvas, rect);
+                    }
+                }
+                finally { canvas.Restore(); }
+                return;
+            }
+            using var paint = new SKPaint { Color = SKColors.White.WithAlpha((byte)Math.Round(255 * effectiveOpacity)) };
+            if (hasTint)
+                paint.ColorFilter = SKColorFilter.CreateBlendMode(new SKColor(tint.R, tint.G, tint.B, tint.A), SKBlendMode.SrcIn);
             canvas.SaveLayer(rect, paint);
             try
             {

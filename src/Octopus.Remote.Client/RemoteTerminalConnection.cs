@@ -43,6 +43,8 @@ internal sealed class RemoteTerminalConnection : ITerminalMirrorConnection
     private readonly bool _claimOnAttach;
     private bool _hasScreen;
     private ulong _lastPosition;
+    // The next attach takes a fresh snapshot even though there is a screen to resume.
+    private bool _freshNext;
 
     /// <param name="claimOnAttach">False: only look, at whatever size the terminal has; the size is taken by typing or by <see cref="ClaimSizeAsync"/>.</param>
     public RemoteTerminalConnection(RemoteHostClient client, string itemId, int columns, int rows, bool restart, bool claimOnAttach = true)
@@ -134,6 +136,7 @@ internal sealed class RemoteTerminalConnection : ITerminalMirrorConnection
         ulong processed = attached.Position, acknowledged = attached.Position;
         _lastPosition = processed;
         if (attached.Resumed) _hasScreen = true;
+        var resumed = attached.Resumed;
         if (!attached.IsRunning && attached.ExitCode is { } already) exit = new TerminalExit(already, null);
 
         await foreach (var item in ReadIncomingAsync(token).ConfigureAwait(false))
@@ -142,12 +145,16 @@ internal sealed class RemoteTerminalConnection : ITerminalMirrorConnection
             if (item.Kind == IncomingKind.Resync)
             {
                 // The host stopped feeding this terminal because it fell behind: start over from a fresh snapshot (or ring delta if still within window).
+                // Not from the ring twice in a row: a replay that fell behind would fall behind again, and earlier hosts
+                // give up at once on any resume past their first megabyte of output.
+                if (resumed) _freshNext = true;
                 _client.Unregister(_channel);
                 _channel = _client.Register(this);
                 AttachedMessage? again = null;
                 try { again = await AttachAsync(claim: _ownsSize, token).ConfigureAwait(false); }
                 catch (Exception e) when (e is RemoteException or IOException) { }
                 if (again is null) break;
+                resumed = again.Resumed;
                 native = again.Snapshot == SnapshotFormats.Native;
                 snapshot = new MemoryStream();
                 processed = acknowledged = again.Position;
@@ -250,7 +257,8 @@ internal sealed class RemoteTerminalConnection : ITerminalMirrorConnection
     private async Task<AttachedMessage> AttachAsync(bool claim, CancellationToken cancellationToken)
     {
         var call = Interlocked.Increment(ref _sizeCalls);
-        var resumeFrom = _hasScreen && _client.SupportsSessionResume ? (ulong?)_lastPosition : null;
+        var resumeFrom = _hasScreen && !_freshNext && _client.SupportsSessionResume ? (ulong?)_lastPosition : null;
+        _freshNext = false;
         var attached = await _client.CallAsync(RemoteMethods.SessionAttach, new AttachMessage
         {
             ItemId = _itemId,

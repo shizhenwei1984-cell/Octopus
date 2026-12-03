@@ -20,6 +20,7 @@ public partial class RemoteAgentGuiTabView : UserControl, ITabContent
     private RemoteAgentGuiTabViewModel? _model;
     private readonly ComposerRichPaste _richPaste;
     private bool _isAttached;
+    private bool _isHostVisible = true;
 
     public RemoteAgentGuiTabView()
     {
@@ -158,7 +159,7 @@ public partial class RemoteAgentGuiTabView : UserControl, ITabContent
 
     private void TryStartIfVisible()
     {
-        if (_isAttached) _model?.EnsureStarted();
+        if (_isAttached && _isHostVisible && IsVisible) _model?.EnsureStarted();
     }
 
     private void OnFocusComposerRequested(object? sender, EventArgs e)
@@ -170,7 +171,10 @@ public partial class RemoteAgentGuiTabView : UserControl, ITabContent
         }, DispatcherPriority.Input);
     }
 
-    private void OnScrollToBottom(object? sender, bool force) => TimelineView.QueueScrollToBottom(force);
+    private void OnScrollToBottom(object? sender, bool force)
+    {
+        if (_isHostVisible && _isAttached) TimelineView.QueueScrollToBottom(force);
+    }
 
     private void OnComposerKeyDown(object? sender, KeyEventArgs e)
     {
@@ -330,4 +334,28 @@ public partial class RemoteAgentGuiTabView : UserControl, ITabContent
     public Task RestartAsync() => _model?.RestartAsync() ?? Task.CompletedTask;
 
     public void FocusContent() => ComposerInput.Focus();
+
+    public void SetHostVisible(bool visible)
+    {
+        if (_isHostVisible == visible) return;
+        _isHostVisible = visible;
+        if (!visible)
+        {
+            if (_model is not null)
+            {
+                _model.IsMentionPopupOpen = false;
+                if (_model.PlanPreview.IsOpen) _model.PlanPreview.Close();
+                if (_model.ScriptPreview.IsOpen) _model.ScriptPreview.Close();
+            }
+            return;
+        }
+        if (_isAttached && IsVisible)
+        {
+            _model?.EnsureStarted();
+            if (_model?.IsPinnedToBottom == true)
+            {
+                TimelineView.QueueScrollToBottom(force: false);
+            }
+        }
+    }
 }

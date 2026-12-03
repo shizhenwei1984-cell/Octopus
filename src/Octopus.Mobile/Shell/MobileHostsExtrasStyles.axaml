@@ -221,7 +221,7 @@
     <!-- Floating pill container shadow for LiquidTabBar and matching 48px circular glass FAB. -->
     <Style Selector="Border.homeTabDockPill">
         <Setter Property="CornerRadius" Value="24" />
-        <Setter Property="BoxShadow" Value="0 6 20 0 #1C000000" />
+        <Setter Property="BoxShadow" Value="0 2 8 0 #18000000" />
     </Style>
     <Style Selector="arc|GlassCard.homeFabGlass">
         <Setter Property="Width" Value="48" />

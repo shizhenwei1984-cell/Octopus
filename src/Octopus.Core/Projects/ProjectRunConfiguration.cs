@@ -87,12 +87,12 @@ public static class RunConfigurationPaths
         }
         if (workspaceId is { Length: > 0 })
         {
-            return project.Workspaces.FirstOrDefault(w => string.Equals(w.Id, workspaceId, StringComparison.Ordinal));
+            return project.Workspaces.FirstOrDefault(w => !w.IsOnOtherDevice() && string.Equals(w.Id, workspaceId, StringComparison.Ordinal));
         }
         if (project.ActiveItemId is { } activeId
             && project.Items.FirstOrDefault(i => string.Equals(i.Id, activeId, StringComparison.Ordinal))?.WorkspaceId is { Length: > 0 } activeWsId)
         {
-            return project.Workspaces.FirstOrDefault(w => string.Equals(w.Id, activeWsId, StringComparison.Ordinal));
+            return project.Workspaces.FirstOrDefault(w => !w.IsOnOtherDevice() && string.Equals(w.Id, activeWsId, StringComparison.Ordinal));
         }
         return null;
     }

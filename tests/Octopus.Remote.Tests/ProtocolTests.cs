@@ -503,6 +503,122 @@ public class ProtocolTests
         Assert.True(sentOnWire < rawBytes.Length / 4, $"Expected compressed wire size ({sentOnWire}) to be < 25% of raw ({rawBytes.Length}).");
     }
 
+    private static HelloMessage V2Hello() => new()
+    {
+        Protocol = 1,
+        MinProtocol = 1,
+        MaxProtocol = 2,
+        AppVersion = "1.0.3012",
+        Capabilities = [RemoteMethods.CapabilityProtocolV2, RemoteMethods.CapabilityCompression],
+        Transport = TransportNegotiation.CreateDefault(),
+    };
+
+    // About 2.6 MB of file paths: compresses far below one secure-channel message, like a big folder listing or diff.
+    private static readonly string Listing = string.Concat(Enumerable.Range(0, 60_000).Select(i => $"src/Octopus.App/Feature{i % 40}/File{i}.cs\n"));
+
+    [Fact]
+    public async Task An_answer_too_large_for_the_link_fails_that_call_and_the_connection_stays_up()
+    {
+        var (device, host) = await Pair();
+        await using var _ = device;
+        await using var __ = host;
+        var big = new string('x', SecureChannel.MaxMessageLength);
+        host.Handle("big", TestJsonContext.Default.EchoMessage, TestJsonContext.Default.EchoMessage,
+            (_, _) => Task.FromResult(new EchoMessage { Text = big }));
+        host.Handle("echo", TestJsonContext.Default.EchoMessage, TestJsonContext.Default.EchoMessage,
+            (message, _) => Task.FromResult(new EchoMessage { Text = message.Text }));
+        device.Start();
+        host.Start();
+
+        // Without compression nothing past one secure-channel message travels: the caller hears so instead of waiting forever.
+        var answer = await Assert.ThrowsAsync<RemoteException>(() => Echo(device, "big", new EchoMessage()));
+        Assert.Equal(RemoteProtocol.MessageTooLarge, answer.Code);
+        Assert.Contains("'big'", answer.Message);
+
+        // A request that big fails at once on the sending side.
+        var request = await Assert.ThrowsAsync<RemoteException>(() => Echo(device, "echo", new EchoMessage { Text = big }));
+        Assert.Equal(RemoteProtocol.MessageTooLarge, request.Code);
+
+        Assert.Equal("still here", (await Echo(device, "echo", new EchoMessage { Text = "still here" })).Text);
+    }
+
+    [Fact]
+    public async Task Compressible_answers_past_a_megabyte_travel_once_both_sides_accept_larger_payloads()
+    {
+        var (device, host) = await Pair();
+        await using var _ = device;
+        await using var __ = host;
+        RemoteHello.Answer(host, V2Hello());
+        var noise = Convert.ToBase64String(System.Security.Cryptography.RandomNumberGenerator.GetBytes(SecureChannel.MaxMessageLength));
+        host.Handle("listing", TestJsonContext.Default.EchoMessage, TestJsonContext.Default.EchoMessage,
+            (_, _) => Task.FromResult(new EchoMessage { Text = Listing }));
+        host.Handle("noise", TestJsonContext.Default.EchoMessage, TestJsonContext.Default.EchoMessage,
+            (_, _) => Task.FromResult(new EchoMessage { Text = noise }));
+        device.Start();
+        host.Start();
+
+        var hello = await RemoteHello.SendAsync(device, V2Hello()).WaitAsync(Limit);
+        Assert.Equal(FrameCodec.MaxDecompressedLength, hello.Transport!.MaxPayloadBytes);
+        Assert.Equal(FrameCodec.MaxDecompressedLength, device.MaxPayloadBytes);
+        Assert.Equal(FrameCodec.MaxDecompressedLength, host.MaxPayloadBytes);
+
+        Assert.Equal(Listing, (await Echo(device, "listing", new EchoMessage())).Text);
+        // What does not compress into one message still cannot travel, and only that call fails.
+        Assert.Equal(RemoteProtocol.MessageTooLarge, (await Assert.ThrowsAsync<RemoteException>(() => Echo(device, "noise", new EchoMessage()))).Code);
+        Assert.Equal(Listing, (await Echo(device, "listing", new EchoMessage())).Text);
+    }
+
+    [Fact]
+    public async Task A_peer_that_does_not_offer_larger_payloads_is_never_sent_one()
+    {
+        var (device, host) = await Pair();
+        await using var _ = device;
+        await using var __ = host;
+        RemoteHello.Answer(host, V2Hello());
+        host.Handle("listing", TestJsonContext.Default.EchoMessage, TestJsonContext.Default.EchoMessage,
+            (_, _) => Task.FromResult(new EchoMessage { Text = Listing }));
+        host.Handle("echo", TestJsonContext.Default.EchoMessage, TestJsonContext.Default.EchoMessage,
+            (message, _) => Task.FromResult(new EchoMessage { Text = message.Text }));
+        device.Start();
+        host.Start();
+
+        // Earlier builds say nothing about payload size and drop the connection on a frame that decompresses past a megabyte.
+        var earlier = V2Hello();
+        earlier.Transport!.MaxPayloadBytes = null;
+        var hello = await RemoteHello.SendAsync(device, earlier).WaitAsync(Limit);
+        Assert.Null(hello.Transport!.MaxPayloadBytes);
+        Assert.Equal(FrameCompressionKind.Brotli, host.Compression);
+        Assert.Equal(SecureChannel.MaxMessageLength, host.MaxPayloadBytes);
+        Assert.Equal(SecureChannel.MaxMessageLength, device.MaxPayloadBytes);
+
+        Assert.Equal(RemoteProtocol.MessageTooLarge, (await Assert.ThrowsAsync<RemoteException>(() => Echo(device, "listing", new EchoMessage()))).Code);
+        Assert.Equal("still here", (await Echo(device, "echo", new EchoMessage { Text = "still here" })).Text);
+    }
+
+    [Fact]
+    public void Compressed_frames_from_earlier_builds_that_decompress_past_a_megabyte_are_read_up_to_the_cap()
+    {
+        // Earlier builds compressed any payload whose result fit in one message, whatever its size once decompressed.
+        var payload = Encoding.UTF8.GetBytes(Listing);
+        Assert.True(payload.Length > SecureChannel.MaxMessageLength);
+        var compressed = new byte[payload.Length];
+        Assert.True(System.IO.Compression.BrotliEncoder.TryCompress(payload, compressed, out var written, quality: 4, window: 20));
+        var frame = new byte[5 + written];
+        frame[0] = (byte)FrameCompressionKind.Brotli;
+        System.Buffers.Binary.BinaryPrimitives.WriteUInt32LittleEndian(frame.AsSpan(1), (uint)payload.Length);
+        compressed.AsSpan(0, written).CopyTo(frame.AsSpan(5));
+        Assert.Equal(payload, FrameCodec.Decompress(frame));
+
+        System.Buffers.Binary.BinaryPrimitives.WriteUInt32LittleEndian(frame.AsSpan(1), FrameCodec.MaxDecompressedLength + 1u);
+        Assert.Throws<IOException>(() => FrameCodec.Decompress(frame));
+
+        // This build never sends such a frame to a peer that did not offer it.
+        var header = new FrameHeader(FrameType.Response, FrameFlags.None, 0);
+        Assert.True(FrameCodec.TryPackPooled(header, payload, FrameCompressionKind.Brotli, FrameCodec.DefaultThreshold, FrameCodec.MaxDecompressedLength, out var packed, out _));
+        System.Buffers.ArrayPool<byte>.Shared.Return(packed);
+        Assert.False(FrameCodec.TryPackPooled(header, payload, FrameCompressionKind.Brotli, FrameCodec.DefaultThreshold, SecureChannel.MaxMessageLength, out _, out _));
+    }
+
     [Fact]
     public async Task Stun_client_and_webrtc_p2p_transport_punch_udp_recover_lost_packets_and_migrate_live_connections()
     {
@@ -723,6 +839,22 @@ public class ProtocolTests
         await maxA.SendAsync(maxPayload).AsTask().WaitAsync(Limit);
         var receivedMax = await maxB.ReceiveAsync(WebRtcP2pTransport.MaxMessageBytes).AsTask().WaitAsync(Limit);
         Assert.Equal(maxPayload, receivedMax);
+    }
+
+    [Fact]
+    public void Agent_catalog_request_is_wire_compatible_with_empty_nothing_both_ways()
+    {
+        // Older host decoding a newer client's {"rescan":true} as Nothing succeeds cleanly.
+        var encodedRequest = JsonSerializer.SerializeToUtf8Bytes(
+            new AgentCatalogRequestMessage { Rescan = true },
+            RemoteJsonContext.Default.AgentCatalogRequestMessage);
+        Assert.NotNull(JsonSerializer.Deserialize(encodedRequest, RemoteJsonContext.Default.Nothing));
+
+        // Newer host decoding an older client's {} (Nothing) gets Rescan == false.
+        var encodedNothing = JsonSerializer.SerializeToUtf8Bytes(new Nothing(), RemoteJsonContext.Default.Nothing);
+        var decoded = JsonSerializer.Deserialize(encodedNothing, RemoteJsonContext.Default.AgentCatalogRequestMessage);
+        Assert.NotNull(decoded);
+        Assert.False(decoded!.Rescan);
     }
 
     private sealed class CustomProvider(string scheme, IMessageTransport transport) : ITransportProvider

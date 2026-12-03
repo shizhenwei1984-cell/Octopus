@@ -73,10 +73,18 @@ public sealed partial class AgentsSettingsViewModel : ObservableObject, IDisposa
         Octopus.Acp.Process.AcpRegistryClient? registryClient = null,
         Octopus.Acp.Process.AcpAdapterInstaller? acpAdapterInstaller = null,
         IExecutableLocator? executableLocator = null,
-        ILoginEnvironment? loginEnvironment = null)
+        ILoginEnvironment? loginEnvironment = null,
+        Octopus.App.Remote.RemoteClientRuntime? remoteRuntime = null)
     {
+        _remoteRuntime = remoteRuntime;
+        if (remoteRuntime is not null)
+        {
+            remoteRuntime.StateChanged += OnRemoteHostStateChanged;
+            remoteRuntime.Hosts.Changed += OnRemoteHostsChanged;
+        }
         _installer = installer;
         _settings = settings;
+        RebuildCollabDevices();
         _catalog = catalog;
         _scanner = scanner;
         _opener = opener;
@@ -345,6 +353,44 @@ public sealed partial class AgentsSettingsViewModel : ObservableObject, IDisposa
             _settings.Update(s => s.Agents.Collab.EnableTerminalBridge = value);
             OnPropertyChanged();
         }
+    }
+
+    private readonly Octopus.App.Remote.RemoteClientRuntime? _remoteRuntime;
+
+    /// <summary>
+    /// Paired computers whose agents may be @-mentioned and delegated to (design/27 D1): off until switched on here,
+    /// kept on this computer per device.
+    /// </summary>
+    public System.Collections.ObjectModel.ObservableCollection<CollabDeviceRow> CollabDevices { get; } = [];
+    public bool HasCollabDevices => CollabDevices.Count > 0 && CollabEnabled;
+    public string CollabDevicesTitle => Octopus.App.Plugins.PluginText.Get("可 @ 的设备", "Devices you can @");
+    public string CollabDevicesHint => Octopus.App.Plugins.PluginText.Get(
+        "开启后，@ 列表会列出这台设备和它的智能体；选中后智能体在那台设备上、本项目的新分支 worktree 中执行。",
+        "When on, @ lists this computer and its agents; a chosen agent runs there, in a new branch worktree of the project.");
+
+    private void OnRemoteHostStateChanged(string hostId) => UiContext.PostToUi(RebuildCollabDevices);
+    private void OnRemoteHostsChanged() => UiContext.PostToUi(RebuildCollabDevices);
+
+    private void RebuildCollabDevices()
+    {
+        if (_disposed) return;
+        CollabDevices.Clear();
+        if (_remoteRuntime is null) return;
+        foreach (var peer in _remoteRuntime.Hosts.Peers.Where(p => p.Kind == Octopus.Remote.Security.DeviceKind.Desktop))
+        {
+            var hostId = peer.Id;
+            CollabDevices.Add(new CollabDeviceRow(
+                peer.Name,
+                _remoteRuntime.StateOf(hostId) == Octopus.Remote.Client.RemoteHostState.Connected,
+                _settings.Current.Agents.Collab.IsDeviceMentionable(hostId),
+                on => _settings.Update(s =>
+                {
+                    s.Agents.Collab.Devices ??= [];
+                    if (on) s.Agents.Collab.Devices[hostId] = new CollabDeviceOptions { Mentionable = true };
+                    else s.Agents.Collab.Devices.Remove(hostId);
+                })));
+        }
+        OnPropertyChanged(nameof(HasCollabDevices));
     }
 
     public bool CollabAllowRemoteHosts
@@ -660,6 +706,7 @@ public sealed partial class AgentsSettingsViewModel : ObservableObject, IDisposa
         OnPropertyChanged(nameof(CollabEnableTerminalBridge));
         OnPropertyChanged(nameof(CollabAllowRemoteHosts));
         OnPropertyChanged(nameof(CollabMaxHopsKey));
+        OnPropertyChanged(nameof(HasCollabDevices));
     });
 
     private void OnLanguageChanged(object? sender, LanguageChangedEventArgs e) => UiContext.PostToUi(() =>
@@ -690,10 +737,37 @@ public sealed partial class AgentsSettingsViewModel : ObservableObject, IDisposa
         _catalog.Changed -= OnCatalogChanged;
         _settings.Changed -= OnSettingsChanged;
         ArcLanguage.Changed -= OnLanguageChanged;
+        if (_remoteRuntime is not null)
+        {
+            _remoteRuntime.StateChanged -= OnRemoteHostStateChanged;
+            _remoteRuntime.Hosts.Changed -= OnRemoteHostsChanged;
+        }
         foreach (var row in Installed)
         {
             row.FlushPending();
             row.Dispose();
+        }
+    }
+}
+
+/// <summary>One paired computer in the collaboration settings, with its "may be @-mentioned" switch.</summary>
+public sealed partial class CollabDeviceRow(string name, bool isOnline, bool mentionable, Action<bool> save) : ObservableObject
+{
+    public string Name { get; } = name;
+    public bool IsOnline { get; } = isOnline;
+    public string StateText => IsOnline
+        ? Octopus.App.Plugins.PluginText.Get("在线", "Online")
+        : Octopus.App.Plugins.PluginText.Get("离线", "Offline");
+
+    public bool Mentionable
+    {
+        get => mentionable;
+        set
+        {
+            if (value == mentionable) return;
+            mentionable = value;
+            save(value);
+            OnPropertyChanged();
         }
     }
 }

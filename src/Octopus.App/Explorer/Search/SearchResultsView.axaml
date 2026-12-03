@@ -69,24 +69,25 @@
                                        Text="{Binding Subtitle}" TextTrimming="PathSegmentEllipsis" />
                         </Grid>
                         <!-- The file above its matching lines (collapsible with count + per-file replace) -->
-                        <Grid IsVisible="{Binding IsHeader}" ColumnDefinitions="Auto,Auto,Auto,*,Auto,Auto" Height="{DynamicResource OctopusSearchRowHeight}" Margin="4,4,6,0">
-                            <lucide:LucideIcon Kind="{Binding CollapseIcon}" Size="12" Margin="0,0,4,0"
-                                               Foreground="{arc:ArcDesignTokenResource TextMuted}" VerticalAlignment="Center" />
-                            <common:FileIconView Grid.Column="1" IconKey="{Binding IconKey}" Size="{DynamicResource OctopusFileTreeIconSize}" Margin="{DynamicResource OctopusFileTreeIconMargin}" VerticalAlignment="Center" />
-                            <TextBlock Grid.Column="2" Classes="ex-body" FontWeight="Medium" VerticalAlignment="Center" Text="{Binding Title}" TextTrimming="CharacterEllipsis" />
-                            <TextBlock Grid.Column="3" Classes="ex-hint" Margin="6,0,4,0" VerticalAlignment="Center"
+                        <Grid IsVisible="{Binding IsHeader}" ColumnDefinitions="Auto,Auto,*,Auto,Auto,Auto" Height="{DynamicResource OctopusSearchRowHeight}" Margin="6,4,6,0">
+                            <common:FileIconView Grid.Column="0" IconKey="{Binding IconKey}" Size="{DynamicResource OctopusFileTreeIconSize}" Margin="{DynamicResource OctopusFileTreeIconMargin}" VerticalAlignment="Center" />
+                            <TextBlock Grid.Column="1" Classes="ex-body" FontWeight="Medium" VerticalAlignment="Center" Text="{Binding Title}" TextTrimming="CharacterEllipsis" />
+                            <TextBlock Grid.Column="2" Classes="ex-hint" Margin="6,0,4,0" VerticalAlignment="Center"
                                        Text="{Binding Subtitle}" TextTrimming="PathSegmentEllipsis" />
-                            <Border Grid.Column="4" IsVisible="{Binding HasMatchCount}" Padding="5,0" Margin="0,0,4,0"
+                            <Border Grid.Column="3" IsVisible="{Binding HasMatchCount}" Padding="5,0" Margin="0,0,4,0"
                                     CornerRadius="999" Background="{arc:ArcDesignTokenResource SurfaceMuted}" VerticalAlignment="Center">
                                 <TextBlock Classes="ex-hint" FontSize="10" Text="{Binding MatchCountText}" />
                             </Border>
-                            <arc:Button Grid.Column="5" Classes="ex-icon" Variant="Ghost"
+                            <arc:Button Grid.Column="4" Classes="ex-icon" Variant="Ghost"
                                         IsVisible="{Binding $parent[search:SearchResultsView].((search:FileSearchViewModel)DataContext).ShowReplace}"
                                         Command="{Binding $parent[search:SearchResultsView].((search:FileSearchViewModel)DataContext).ReplaceInFileCommand}"
                                         CommandParameter="{Binding}"
                                         arc:Tooltip.Tip="{Binding $parent[search:SearchResultsView].((search:FileSearchViewModel)DataContext).ReplaceFileTooltip}">
                                 <lucide:LucideIcon Kind="Replace" Size="12" />
                             </arc:Button>
+                            <lucide:LucideIcon Grid.Column="5" Classes="disclosure-chevron" Classes.expanded="{Binding IsExpanded}"
+                                               Kind="ChevronDown" Size="12" Margin="2,0,0,0"
+                                               Foreground="{arc:ArcDesignTokenResource TextMuted}" VerticalAlignment="Center" />
                         </Grid>
                         <!-- A matching line -->
                         <Grid IsVisible="{Binding IsMatch}" ColumnDefinitions="28,*" Height="{DynamicResource OctopusSearchMatchHeight}" Margin="6,0">

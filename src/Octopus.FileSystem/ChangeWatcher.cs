@@ -140,12 +140,18 @@ internal sealed class ChangeWatcher : IDisposable
     private static bool IsNoisyDirectory(ReadOnlySpan<char> segment) =>
         segment.Equals("node_modules", StringComparison.OrdinalIgnoreCase)
         || segment.Equals("obj", StringComparison.OrdinalIgnoreCase)
+        || segment.Equals("bin", StringComparison.OrdinalIgnoreCase)
+        || segment.Equals("dist", StringComparison.OrdinalIgnoreCase)
+        || segment.Equals("build", StringComparison.OrdinalIgnoreCase)
         || segment.Equals("__pycache__", StringComparison.OrdinalIgnoreCase)
         || segment.Equals(".vs", StringComparison.OrdinalIgnoreCase)
         || segment.Equals(".gradle", StringComparison.OrdinalIgnoreCase)
         || segment.Equals(".cache", StringComparison.OrdinalIgnoreCase)
         || segment.Equals(".next", StringComparison.OrdinalIgnoreCase)
+        || segment.Equals(".nuxt", StringComparison.OrdinalIgnoreCase)
         || segment.Equals(".venv", StringComparison.OrdinalIgnoreCase)
+        || segment.Equals("vendor", StringComparison.OrdinalIgnoreCase)
+        || segment.Equals("Pods", StringComparison.OrdinalIgnoreCase)
         || segment.Equals("target", StringComparison.OrdinalIgnoreCase);
 
     private void Flush()

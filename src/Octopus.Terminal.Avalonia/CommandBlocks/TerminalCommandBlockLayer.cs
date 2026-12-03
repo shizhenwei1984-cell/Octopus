@@ -13,22 +13,25 @@ namespace Octopus.Terminal.Avalonia.CommandBlocks;
 /// </summary>
 internal sealed class TerminalCommandBlockLayer : ITerminalRenderLayer
 {
-    private static readonly IBrush SuccessBrush = new SolidColorBrush(Color.FromArgb(220, 46, 184, 92));
-    private static readonly IBrush FailedBrush = new SolidColorBrush(Color.FromArgb(230, 232, 72, 85));
-    private static readonly IBrush RunningBrush = new SolidColorBrush(Color.FromArgb(225, 240, 173, 46));
-    private static readonly IBrush NeutralBrush = new SolidColorBrush(Color.FromArgb(120, 148, 163, 184));
-    private static readonly IPen SeparatorPen = new Pen(new SolidColorBrush(Color.FromArgb(36, 148, 163, 184)), 1);
-    private static readonly IBrush FoldMaskBrush = new SolidColorBrush(Color.FromArgb(235, 26, 29, 36));
-    private static readonly IBrush FoldPillBrush = new SolidColorBrush(Color.FromArgb(255, 42, 47, 58));
-    private static readonly IPen FoldPillBorder = new Pen(new SolidColorBrush(Color.FromArgb(110, 148, 163, 184)), 1);
-    private static readonly IBrush PillTextBrush = new SolidColorBrush(Color.FromArgb(245, 226, 232, 240));
+    private static readonly IBrush SuccessBrush = new SolidColorBrush(Color.FromArgb(220, 46, 184, 92)).ToImmutable();
+    private static readonly IBrush FailedBrush = new SolidColorBrush(Color.FromArgb(230, 232, 72, 85)).ToImmutable();
+    private static readonly IBrush RunningBrush = new SolidColorBrush(Color.FromArgb(225, 240, 173, 46)).ToImmutable();
+    private static readonly IBrush NeutralBrush = new SolidColorBrush(Color.FromArgb(120, 148, 163, 184)).ToImmutable();
+    private static readonly IPen SeparatorPen = new Pen(new SolidColorBrush(Color.FromArgb(36, 148, 163, 184)).ToImmutable(), 1).ToImmutable();
+    private static readonly IBrush FoldMaskBrush = new SolidColorBrush(Color.FromArgb(235, 26, 29, 36)).ToImmutable();
+    private static readonly IBrush FoldPillBrush = new SolidColorBrush(Color.FromArgb(255, 42, 47, 58)).ToImmutable();
+    private static readonly IPen FoldPillBorder = new Pen(new SolidColorBrush(Color.FromArgb(110, 148, 163, 184)).ToImmutable(), 1).ToImmutable();
+    private static readonly IBrush PillTextBrush = new SolidColorBrush(Color.FromArgb(245, 226, 232, 240)).ToImmutable();
     private static readonly Typeface BadgeTypeface = new(FontFamily.Default, FontStyle.Normal, FontWeight.SemiBold);
 
     private readonly Func<TerminalCommandBlockStore?> _storeProvider;
     private readonly Func<bool> _enabledProvider;
     private readonly List<TerminalCommandBlock> _visibleBlocks = [];
     private readonly Dictionary<(string Text, IBrush Brush), FormattedText> _badgeCache = [];
+    private readonly Dictionary<int, string> _failedBadgeLabels = [];
+    private readonly Dictionary<(long BlockId, long OutputLines, string CmdPreview), FormattedText> _foldPillCache = [];
     private double _badgeCacheFontSize = -1;
+    private double _foldCacheFontSize = -1;
 
     public TerminalCommandBlockLayer(Func<TerminalCommandBlockStore?> storeProvider, Func<bool> enabledProvider)
     {
@@ -71,6 +74,12 @@ internal sealed class TerminalCommandBlockLayer : ITerminalRenderLayer
             _badgeCache.Clear();
             _badgeCacheFontSize = badgeFontSize;
         }
+        var foldFontSize = Math.Max(11.0, cellH * 0.68);
+        if (Math.Abs(foldFontSize - _foldCacheFontSize) > 0.01)
+        {
+            _foldPillCache.Clear();
+            _foldCacheFontSize = foldFontSize;
+        }
 
         using (drawingContext.PushClip(viewportRect))
         {
@@ -109,7 +118,7 @@ internal sealed class TerminalCommandBlockLayer : ITerminalRenderLayer
                     {
                         var badgeText = block.State == CommandState.Running
                             ? "●"
-                            : (block.IsFailed ? $"✗ {block.ExitCode}" : "✓");
+                            : (block.IsFailed ? GetFailedBadgeLabel(block.ExitCode ?? 1) : "✓");
                         var ft = GetCachedBadgeText(badgeText, brush, badgeFontSize);
                         var bx = Math.Max(originX, originX + viewportWidth - ft.Width - 8);
                         var by = promptY + Math.Max(0, (cellH - ft.Height) / 2);
@@ -131,16 +140,7 @@ internal sealed class TerminalCommandBlockLayer : ITerminalRenderLayer
                         var cmdPreview = string.IsNullOrWhiteSpace(block.CommandLine)
                             ? ""
                             : (block.CommandLine!.Length > 48 ? block.CommandLine[..48] + "…" : block.CommandLine);
-                        var label = string.IsNullOrWhiteSpace(cmdPreview)
-                            ? $"▶ 已折叠 {block.OutputLineCount} 行输出（点击左侧标记展开）"
-                            : $"▶ {cmdPreview} · 已折叠 {block.OutputLineCount} 行输出（点击展开）";
-                        var ft = new FormattedText(
-                            label,
-                            CultureInfo.InvariantCulture,
-                            FlowDirection.LeftToRight,
-                            BadgeTypeface,
-                            Math.Max(11.0, cellH * 0.68),
-                            PillTextBrush);
+                        var ft = GetCachedFoldPillText(block.Id, block.OutputLineCount, cmdPreview, foldFontSize);
                         var pillW = Math.Min(viewportWidth - 16, ft.Width + 18);
                         var pillH = Math.Min(fh, Math.Max(cellH, ft.Height + 6));
                         var pillRect = new Rect(originX + 6, fy + 1, Math.Max(80, pillW), pillH);
@@ -150,6 +150,42 @@ internal sealed class TerminalCommandBlockLayer : ITerminalRenderLayer
                 }
             }
         }
+    }
+
+    private string GetFailedBadgeLabel(int exitCode)
+    {
+        if (!_failedBadgeLabels.TryGetValue(exitCode, out var label))
+        {
+            if (_failedBadgeLabels.Count >= 64) _failedBadgeLabels.Clear();
+            label = $"✗ {exitCode}";
+            _failedBadgeLabels[exitCode] = label;
+        }
+        return label;
+    }
+
+    private FormattedText GetCachedFoldPillText(long blockId, long outputLineCount, string cmdPreview, double fontSize)
+    {
+        var key = (blockId, outputLineCount, cmdPreview);
+        if (_foldPillCache.TryGetValue(key, out var cached))
+        {
+            return cached;
+        }
+        if (_foldPillCache.Count >= 64)
+        {
+            _foldPillCache.Clear();
+        }
+        var label = string.IsNullOrWhiteSpace(cmdPreview)
+            ? $"▶ 已折叠 {outputLineCount} 行输出（点击左侧标记展开）"
+            : $"▶ {cmdPreview} · 已折叠 {outputLineCount} 行输出（点击展开）";
+        var ft = new FormattedText(
+            label,
+            CultureInfo.InvariantCulture,
+            FlowDirection.LeftToRight,
+            BadgeTypeface,
+            fontSize,
+            PillTextBrush);
+        _foldPillCache[key] = ft;
+        return ft;
     }
 
     private FormattedText GetCachedBadgeText(string text, IBrush brush, double fontSize)

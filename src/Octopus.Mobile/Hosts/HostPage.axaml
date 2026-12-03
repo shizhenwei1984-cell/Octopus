@@ -135,14 +135,10 @@
                             </Button>
                             <Button Classes="projectChevronBtn"
                                     Command="{Binding ToggleExpandedCommand}">
-                                <Panel>
-                                    <arc:ArcGlyph Data="{x:Static arc:ArcIcons.ChevronRight}" Size="15"
-                                                  Foreground="{arc:ArcDesignTokenResource TextMuted}"
-                                                  IsVisible="{Binding !IsExpanded}" />
-                                    <arc:ArcGlyph Data="{x:Static arc:ArcIcons.ChevronDown}" Size="15"
-                                                  Foreground="{arc:ArcDesignTokenResource TextMuted}"
-                                                  IsVisible="{Binding IsExpanded}" />
-                                </Panel>
+                                <arc:ArcGlyph Classes="disclosure-chevron"
+                                              Classes.expanded="{Binding IsExpanded}"
+                                              Data="{x:Static arc:ArcIcons.ChevronDown}" Size="15"
+                                              Foreground="{arc:ArcDesignTokenResource TextMuted}" />
                             </Button>
                         </StackPanel>
                     </Grid>
@@ -555,14 +551,10 @@
                                                                       Foreground="{arc:ArcDesignTokenResource TextSecondary}" />
                                                     </Button>
                                                     <Button Classes="projectChevronBtn" Command="{Binding ToggleExpandedCommand}">
-                                                        <Panel>
-                                                            <arc:ArcGlyph Data="{x:Static arc:ArcIcons.ChevronRight}" Size="15"
-                                                                          Foreground="{arc:ArcDesignTokenResource TextMuted}"
-                                                                          IsVisible="{Binding !IsExpanded}" />
-                                                            <arc:ArcGlyph Data="{x:Static arc:ArcIcons.ChevronDown}" Size="15"
-                                                                          Foreground="{arc:ArcDesignTokenResource TextMuted}"
-                                                                          IsVisible="{Binding IsExpanded}" />
-                                                        </Panel>
+                                                        <arc:ArcGlyph Classes="disclosure-chevron"
+                                                                      Classes.expanded="{Binding IsExpanded}"
+                                                                      Data="{x:Static arc:ArcIcons.ChevronDown}" Size="15"
+                                                                      Foreground="{arc:ArcDesignTokenResource TextMuted}" />
                                                     </Button>
                                                 </StackPanel>
                                             </Grid>
@@ -659,6 +651,8 @@
 
     <arcm:Page.Overlay>
         <Panel>
+            <Panel Name="ActiveOverlayHost" />
+            <Panel Name="OverlayStagingHost" IsVisible="False">
             <!-- "+": a session in a project, a new project, or a new Desktop project group. -->
             <arcm:ActionSheet Name="AddMenu"
                               IsOpen="{Binding IsAddMenuOpen, Mode=TwoWay}"
@@ -669,8 +663,6 @@
                     <arcm:ActionSheetItem Name="AddProjectGroupAction" Content="{l:MobileLangResource ProjectGroupNewShort}" Command="{Binding OpenNewProjectGroupCommand}" IsVisible="{Binding CanManageProjectGroups}" />
                 </arcm:ActionSheet.Actions>
             </arcm:ActionSheet>
-
-            <common:SessionActionOverlays Name="SessionOverlays" DataContext="{Binding Actions}" />
 
             <!-- New: project, optional branch workspace (existing or new), what to run, and agent options. -->
             <arcm:Sheet Name="NewSheet"
@@ -844,9 +836,11 @@
 
                             <arcm:ListGroup IsVisible="{Binding ShowCloudProvider}">
                                 <arcm:ListItem Name="CloudProviderRow"
-                                               Content="CoWork">
+                                               Content="CoWork"
+                                               Subtitle="{Binding CloudProviderText}">
                                     <arcm:ListItem.Trailing>
-                                        <TextBlock Text="{Binding CloudProviderText}" VerticalAlignment="Center" />
+                                        <arcm:Switch Name="UseCloudCoWorkSwitch"
+                                                     IsChecked="{Binding UseCloudCoWork, Mode=TwoWay}" />
                                     </arcm:ListItem.Trailing>
                                 </arcm:ListItem>
                             </arcm:ListGroup>
@@ -1154,6 +1148,8 @@
                     </StackPanel>
                 </ScrollViewer>
             </arcm:Sheet>
+            </Panel>
+            <common:SessionActionOverlays Name="SessionOverlays" DataContext="{Binding Actions}" />
         </Panel>
     </arcm:Page.Overlay>
 </arcm:Page>

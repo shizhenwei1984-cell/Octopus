@@ -224,8 +224,8 @@
                             <lucide:LucideIcon Kind="BrushCleaning" Size="13" />
                         </arc:Button>
                     </Grid>
-                    <!-- No branch workspaces yet: flat reorderable list -->
-                    <arc:ReorderableList x:Name="ItemList" ItemsSource="{Binding Items}"
+                    <!-- No branch workspaces yet: flat reorderable list (bound to FlatItems so worktree projects realize 0 duplicate rows) -->
+                    <arc:ReorderableList x:Name="ItemList" ItemsSource="{Binding FlatItems}"
                                          IsVisible="{Binding ShowFlatList}"
                                          Label="{l:AppLangResource ItemList}" Reordered="OnItemsReordered">
                         <arc:ReorderableList.ItemsPanel>

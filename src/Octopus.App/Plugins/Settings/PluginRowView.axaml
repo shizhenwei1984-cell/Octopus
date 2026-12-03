@@ -196,10 +196,7 @@
                             VerticalAlignment="Center"
                             Command="{Binding ToggleExpandedCommand}"
                             AutomationProperties.Name="{l:AppLangResource SettingsToggleDetails}">
-                    <Panel>
-                        <lucide:LucideIcon Kind="ChevronDown" Size="16" IsVisible="{Binding IsExpanded}" />
-                        <lucide:LucideIcon Kind="ChevronRight" Size="16" IsVisible="{Binding !IsExpanded}" />
-                    </Panel>
+                    <lucide:LucideIcon Classes="disclosure-chevron" Classes.expanded="{Binding IsExpanded}" Kind="ChevronDown" Size="16" />
                 </arc:Button>
             </Grid>
 

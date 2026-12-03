@@ -85,14 +85,39 @@
                     </Grid>
                 </Button>
 
-                <!-- Quick customize icon button right beside each device row -->
-                <arc:Button Grid.Column="1" Classes="icon" Variant="Ghost"
-                            Width="24" Height="24" Margin="2,0,0,0" VerticalAlignment="Center"
-                            Command="{Binding ChangeIconCommand}"
-                            AutomationProperties.Name="{l:AppLangResource DeviceChangeIcon}"
-                            arc:Tooltip.Tip="{l:AppLangResource DeviceChangeIcon}" arc:Tooltip.Side="Right">
-                    <lucide:LucideIcon Kind="Palette" Size="12" Foreground="{arc:ArcDesignTokenResource TextMuted}" />
-                </arc:Button>
+                <!-- Inline connect/disconnect/cleanup/icon actions beside each device row -->
+                <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="2" Margin="2,0,0,0" VerticalAlignment="Center">
+                    <arc:Button Variant="Secondary" Size="Small"
+                                Padding="7,2" MinHeight="22"
+                                IsVisible="{Binding CanConnectInline}"
+                                Content="{Binding ConnectActionLabel}"
+                                Command="{Binding ConnectCommand}"
+                                AutomationProperties.Name="{Binding ConnectActionLabel}"
+                                arc:Tooltip.Tip="{Binding ReconnectLabel}" arc:Tooltip.Side="Right" />
+                    <arc:Button Variant="Ghost" Size="Small"
+                                Padding="6,2" MinHeight="22"
+                                IsVisible="{Binding CanDisconnectInline}"
+                                Content="{Binding DisconnectActionLabel}"
+                                Command="{Binding DisconnectCommand}"
+                                AutomationProperties.Name="{Binding DisconnectActionLabel}"
+                                arc:Tooltip.Tip="{Binding DisconnectActionLabel}" arc:Tooltip.Side="Right" />
+                    <arc:Button Classes="icon" Variant="Ghost"
+                                Width="24" Height="24"
+                                IsVisible="{Binding CanRemoveOrphan}"
+                                Command="{Binding RemoveCommand}"
+                                AutomationProperties.Name="{l:AppLangResource SettingsRemoteHostsRemove}"
+                                arc:Tooltip.Tip="{l:AppLangResource SettingsRemoteHostsRemove}" arc:Tooltip.Side="Right">
+                        <lucide:LucideIcon Kind="Trash2" Size="12" Foreground="{arc:ArcDesignTokenResource Danger}" />
+                    </arc:Button>
+                    <arc:Button Classes="icon" Variant="Ghost"
+                                Width="24" Height="24"
+                                IsVisible="{Binding ShowCustomizeIcon}"
+                                Command="{Binding ChangeIconCommand}"
+                                AutomationProperties.Name="{l:AppLangResource DeviceChangeIcon}"
+                                arc:Tooltip.Tip="{l:AppLangResource DeviceChangeIcon}" arc:Tooltip.Side="Right">
+                        <lucide:LucideIcon Kind="Palette" Size="12" Foreground="{arc:ArcDesignTokenResource TextMuted}" />
+                    </arc:Button>
+                </StackPanel>
             </Grid>
         </DataTemplate>
     </UserControl.Resources>

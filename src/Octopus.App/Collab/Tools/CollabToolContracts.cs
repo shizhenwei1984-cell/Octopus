@@ -31,6 +31,8 @@ public interface ICollabOperations
     IReadOnlyList<CollabAvailableAgentInfo> ListAvailableAgents();
     /// <summary>Projects on paired computers that agents may delegate into (empty when remote hosts are off).</summary>
     IReadOnlyList<CollabRemoteProjectInfo> ListRemoteProjects();
+    /// <summary>Paired computers whose agents may be delegated to (their switch is on); empty when none.</summary>
+    IReadOnlyList<CollabDeviceInfo> ListDevices() => [];
     CollabIsolationMode DefaultIsolation { get; }
 
     Task<JsonObject> ReadSessionAsync(string callerItemId, string targetSessionId, int maxTurns, CancellationToken ct);
@@ -83,6 +85,11 @@ public sealed record CollabDelegateRequest(string Target, string Goal)
     /// <summary>A remote project to start the agent in (another computer); null for the caller's own project.</summary>
     public string? ProjectId { get; init; }
     /// <summary>
+    /// A device id from <c>list_peers.devices</c>: the agent runs on that computer, in a new branch workspace of the
+    /// caller's project there (always worktree isolation). Null runs it here.
+    /// </summary>
+    public string? Device { get; init; }
+    /// <summary>
     /// Guarantees a remote delegate must have, checked against the host's hello before any work starts there
     /// (<c>reply_correlation</c>). Empty means best effort: an older host still runs the task with the text fallback.
     /// </summary>
@@ -126,6 +133,14 @@ public sealed record CollabReplyRequest(string ThreadId, string Message)
 
 /// <summary>A project of a paired computer, as <c>list_peers</c> reports it.</summary>
 public sealed record CollabRemoteProjectInfo(string ProjectId, string Name, string Host, string Path);
+
+/// <summary>
+/// A paired computer whose agents may be mentioned and delegated to (its switch is on; design/27 §7): a delegate there
+/// works in a new branch workspace of the caller's project on that computer.
+/// </summary>
+public sealed record CollabDeviceInfo(string DeviceId, string Name, bool Online, IReadOnlyList<CollabDeviceAgentInfo> Agents);
+
+public sealed record CollabDeviceAgentInfo(string AgentId, string Name, bool IsDefault);
 
 /// <summary>Typed access to a tool call's JSON arguments.</summary>
 public readonly struct CollabToolArgs(JsonObject? args)

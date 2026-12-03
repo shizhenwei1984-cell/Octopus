@@ -439,7 +439,7 @@
                             BorderBrush="{TemplateBinding BorderBrush}"
                             BorderThickness="{TemplateBinding BorderThickness}"
                             CornerRadius="{TemplateBinding CornerRadius}"
-                            BoxShadow="0 6 18 0 #26000000">
+                            BoxShadow="0 2 8 0 #20000000">
                         <ContentPresenter Content="{TemplateBinding Content}"
                                           HorizontalAlignment="Center"
                                           VerticalAlignment="Center" />
@@ -907,11 +907,12 @@
     </arcm:Page.Header>
 
     <!--
-        The floating Liquid Glass composer sits over the timeline inside the page content (not Page.Footer) so
+        The floating frosted capsule composer sits over the timeline inside the page content (not Page.Footer) so
         AvoidKeyboard shrinks the entire viewport and keeps the composer directly above the keyboard while messages
-        scroll cleanly behind the frosted glass surface.
+        scroll cleanly behind it. GlassBackdrop.Mode="Brush" (no Source) renders the translucent glazed GlassCard
+        without per-frame GPU backdrop readback/blur stalls while scrolling or streaming.
     -->
-    <Panel arc:GlassBackdrop.Mode="Native">
+    <Panel arc:GlassBackdrop.Mode="Brush">
         <!-- Timeline: pinned to the bottom until the person scrolls up; bottom margin tracks the floating bottom dock height. -->
         <ScrollViewer Name="TimelineScroll"
                       VerticalScrollBarVisibility="Auto"
@@ -1065,22 +1066,14 @@
                                                         Padding="0,4"
                                                         IsHitTestVisible="{Binding CanExpand}"
                                                         Command="{Binding ToggleExpandedCommand}">
-                                                    <Grid ColumnDefinitions="Auto,Auto,*,Auto,Auto" ColumnSpacing="6">
-                                                        <Panel Grid.Column="0" VerticalAlignment="Center" IsVisible="{Binding CanExpand}">
-                                                            <arc:ArcGlyph Data="{StaticResource ChevronRightGlyph}" Size="11"
-                                                                          Foreground="{arc:ArcDesignTokenResource TextMuted}"
-                                                                          IsVisible="{Binding !IsExpanded}" />
-                                                            <arc:ArcGlyph Data="{StaticResource ChevronDownGlyph}" Size="11"
-                                                                          Foreground="{arc:ArcDesignTokenResource TextMuted}"
-                                                                          IsVisible="{Binding IsExpanded}" />
-                                                        </Panel>
-                                                        <TextBlock Grid.Column="1"
+                                                    <Grid ColumnDefinitions="Auto,*,Auto,Auto,Auto" ColumnSpacing="6">
+                                                        <TextBlock Grid.Column="0"
                                                                    Text="{Binding HeaderTitle}"
                                                                    FontSize="12.5"
                                                                    FontWeight="SemiBold"
                                                                    Foreground="{arc:ArcDesignTokenResource TextSecondary}"
                                                                    VerticalAlignment="Center" />
-                                                        <TextBlock Grid.Column="2"
+                                                        <TextBlock Grid.Column="1"
                                                                    IsVisible="{Binding HasHeaderCounts}"
                                                                    Text="{Binding HeaderCounts}"
                                                                    Classes="muted"
@@ -1088,27 +1081,35 @@
                                                                    MaxLines="1"
                                                                    TextTrimming="CharacterEllipsis"
                                                                    VerticalAlignment="Center" />
-                                                        <TextBlock Grid.Column="3"
+                                                        <TextBlock Grid.Column="2"
                                                                    IsVisible="{Binding HasFailures}"
                                                                    Text="{Binding HeaderFailedText}"
                                                                    FontSize="12"
                                                                    FontWeight="Medium"
                                                                    Foreground="{arc:ArcDesignTokenResource Danger}"
                                                                    VerticalAlignment="Center" />
-                                                        <TextBlock Grid.Column="4"
+                                                        <TextBlock Grid.Column="3"
                                                                    IsVisible="{Binding HasDuration}"
                                                                    Text="{Binding Duration}"
                                                                    FontFamily="{arc:ArcDesignTokenResource MonoFontFamily}"
                                                                    FontSize="11.5"
                                                                    Foreground="{arc:ArcDesignTokenResource TextMuted}"
                                                                    VerticalAlignment="Center" />
+                                                        <arc:ArcGlyph Grid.Column="4"
+                                                                      Classes="disclosure-chevron"
+                                                                      Classes.expanded="{Binding IsExpanded}"
+                                                                      Data="{StaticResource ChevronDownGlyph}"
+                                                                      Size="11"
+                                                                      IsVisible="{Binding CanExpand}"
+                                                                      Foreground="{arc:ArcDesignTokenResource TextMuted}"
+                                                                      VerticalAlignment="Center" />
                                                     </Grid>
                                                 </Button>
                                                 <ContentControl Content="{Binding LiveTicker}" />
                                                 <Border IsVisible="{Binding IsExpanded}"
                                                         BorderBrush="{arc:ArcDesignTokenResource Border}"
                                                         BorderThickness="1.5,0,0,0"
-                                                        Margin="5,2,0,2"
+                                                        Margin="1,2,0,2"
                                                         Padding="10,1,0,1">
                                                     <ItemsControl ItemsSource="{Binding ExpandedSteps}">
                                                         <ItemsControl.ItemsPanel>
@@ -1192,22 +1193,14 @@
                                             IsHitTestVisible="{Binding CanExpandWork}"
                                             Command="{Binding $parent[arcm:Page].((vm:ConversationViewModel)DataContext).ToggleWorkCommand}"
                                             CommandParameter="{Binding}">
-                                        <Grid ColumnDefinitions="Auto,Auto,*,Auto,Auto" ColumnSpacing="6">
-                                            <Panel Grid.Column="0" VerticalAlignment="Center" IsVisible="{Binding CanExpandWork}">
-                                                <arc:ArcGlyph Data="{StaticResource ChevronRightGlyph}" Size="11"
-                                                              Foreground="{arc:ArcDesignTokenResource TextMuted}"
-                                                              IsVisible="{Binding !IsWorkExpanded}" />
-                                                <arc:ArcGlyph Data="{StaticResource ChevronDownGlyph}" Size="11"
-                                                              Foreground="{arc:ArcDesignTokenResource TextMuted}"
-                                                              IsVisible="{Binding IsWorkExpanded}" />
-                                            </Panel>
-                                            <TextBlock Grid.Column="1"
+                                        <Grid ColumnDefinitions="Auto,*,Auto,Auto,Auto" ColumnSpacing="6">
+                                            <TextBlock Grid.Column="0"
                                                        Text="{Binding WorkHeaderTitle}"
                                                        FontSize="12.5"
                                                        FontWeight="SemiBold"
                                                        Foreground="{arc:ArcDesignTokenResource TextSecondary}"
                                                        VerticalAlignment="Center" />
-                                            <TextBlock Grid.Column="2"
+                                            <TextBlock Grid.Column="1"
                                                        IsVisible="{Binding HasWorkHeaderCounts}"
                                                        Text="{Binding WorkHeaderCounts}"
                                                        Classes="muted"
@@ -1215,20 +1208,28 @@
                                                        MaxLines="1"
                                                        TextTrimming="CharacterEllipsis"
                                                        VerticalAlignment="Center" />
-                                            <TextBlock Grid.Column="3"
+                                            <TextBlock Grid.Column="2"
                                                        IsVisible="{Binding HasWorkFailures}"
                                                        Text="{Binding WorkHeaderFailedText}"
                                                        FontSize="12"
                                                        FontWeight="Medium"
                                                        Foreground="{arc:ArcDesignTokenResource Danger}"
                                                        VerticalAlignment="Center" />
-                                            <TextBlock Grid.Column="4"
+                                            <TextBlock Grid.Column="3"
                                                        IsVisible="{Binding HasDuration}"
                                                        Text="{Binding Duration}"
                                                        FontFamily="{arc:ArcDesignTokenResource MonoFontFamily}"
                                                        FontSize="11.5"
                                                        Foreground="{arc:ArcDesignTokenResource TextMuted}"
                                                        VerticalAlignment="Center" />
+                                            <arc:ArcGlyph Grid.Column="4"
+                                                          Classes="disclosure-chevron"
+                                                          Classes.expanded="{Binding IsWorkExpanded}"
+                                                          Data="{StaticResource ChevronDownGlyph}"
+                                                          Size="11"
+                                                          IsVisible="{Binding CanExpandWork}"
+                                                          Foreground="{arc:ArcDesignTokenResource TextMuted}"
+                                                          VerticalAlignment="Center" />
                                         </Grid>
                                     </Button>
 
@@ -1239,7 +1240,7 @@
                                     <Border IsVisible="{Binding IsWorkExpanded}"
                                             BorderBrush="{arc:ArcDesignTokenResource Border}"
                                             BorderThickness="1.5,0,0,0"
-                                            Margin="5,2,0,2"
+                                            Margin="1,2,0,2"
                                             Padding="10,1,0,1">
                                         <ItemsControl ItemsSource="{Binding ExpandedWorkSteps}">
                                             <ItemsControl.ItemsPanel>
@@ -1858,8 +1859,48 @@
         <arc:GlassCard Name="ComposerBar"
                        Classes="composerGlass"
                        MaxTilt="0"
-                       SheenIntensity="0.22">
+                       SheenIntensity="0">
             <StackPanel Spacing="6">
+                <!-- Quoted message text waiting to go out with the next prompt: one card per quote, above the input. -->
+                <ItemsControl Name="QuoteStrip"
+                              ItemsSource="{Binding Quotes}"
+                              IsVisible="{Binding HasQuotes}">
+                    <ItemsControl.ItemsPanel>
+                        <ItemsPanelTemplate>
+                            <StackPanel Orientation="Vertical" Spacing="6" />
+                        </ItemsPanelTemplate>
+                    </ItemsControl.ItemsPanel>
+                    <ItemsControl.ItemTemplate>
+                        <DataTemplate DataType="vm:ConversationQuoteItem">
+                            <Border Classes="pendingAttachChip" Padding="10,6,4,6">
+                                <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="8">
+                                    <Border Grid.Column="0" Width="3" CornerRadius="2"
+                                            Background="{arc:ArcDesignTokenResource Accent}" />
+                                    <TextBlock Grid.Column="1"
+                                               Text="{Binding Preview}"
+                                               FontSize="12.5"
+                                               MaxLines="2"
+                                               TextWrapping="Wrap"
+                                               TextTrimming="CharacterEllipsis"
+                                               VerticalAlignment="Center"
+                                               Foreground="{arc:ArcDesignTokenResource TextMuted}" />
+                                    <Button Grid.Column="2"
+                                            Classes="inlineLinkBtn"
+                                            Padding="8,4"
+                                            VerticalAlignment="Center"
+                                            Command="{Binding $parent[arcm:Page].((vm:ConversationViewModel)DataContext).RemoveQuoteCommand}"
+                                            CommandParameter="{Binding}"
+                                            AutomationProperties.Name="{l:MobileLangResource ConversationRemoveQuote}">
+                                        <arc:ArcGlyph Data="{StaticResource CloseGlyph}" Size="12"
+                                                      Foreground="{arc:ArcDesignTokenResource TextMuted}"
+                                                      VerticalAlignment="Center" />
+                                    </Button>
+                                </Grid>
+                            </Border>
+                        </DataTemplate>
+                    </ItemsControl.ItemTemplate>
+                </ItemsControl>
+
                 <!-- Staged image & file attachment chips waiting to go out with the next prompt. -->
                 <ScrollViewer Name="PendingAttachmentsStrip"
                               HorizontalScrollBarVisibility="Hidden"
@@ -2039,6 +2080,8 @@
 
     <arcm:Page.Overlay>
         <Panel>
+            <Panel Name="ActiveOverlayHost" />
+            <Panel Name="OverlayStagingHost" IsVisible="False">
             <!-- Hold to talk: the live text above the finger, "cancel" / "send" to drag onto, what releasing does.
                  Not hit-testable: the bar keeps the pointer captured while the finger moves over all of this. -->
             <Grid Name="VoiceOverlay"
@@ -2227,12 +2270,20 @@
                                    Padding="14,12"
                                    ScrollViewer.VerticalScrollBarVisibility="Auto"
                                    ScrollViewer.HorizontalScrollBarVisibility="Disabled" />
-                    <arcm:Button Name="SelectTextCopyAllButton"
-                                 Grid.Row="1"
-                                 Variant="Tinted"
-                                 HorizontalAlignment="Stretch"
-                                 HorizontalContentAlignment="Center"
-                                 Content="{l:MobileLangResource ConversationCopyAll}" />
+                    <Grid Grid.Row="1" ColumnDefinitions="*,*" ColumnSpacing="10">
+                        <arcm:Button Name="SelectTextQuoteButton"
+                                     Grid.Column="0"
+                                     Variant="Tinted"
+                                     HorizontalAlignment="Stretch"
+                                     HorizontalContentAlignment="Center"
+                                     Content="{l:MobileLangResource ConversationQuote}" />
+                        <arcm:Button Name="SelectTextCopyAllButton"
+                                     Grid.Column="1"
+                                     Variant="Tinted"
+                                     HorizontalAlignment="Stretch"
+                                     HorizontalContentAlignment="Center"
+                                     Content="{l:MobileLangResource ConversationCopyAll}" />
+                    </Grid>
                 </Grid>
             </arcm:Sheet>
 
@@ -2313,6 +2364,7 @@
             </arcm:Sheet>
 
             <arcm:ActionSheet Name="OptionSheet" CancelText="{l:MobileLangResource Cancel}" />
+            </Panel>
             <common:SessionWorkspaceOverlay Name="WorkspaceOverlay" DataContext="{Binding WorkspaceMenu}" />
             <arcm:Toast Name="CopyToast" />
         </Panel>

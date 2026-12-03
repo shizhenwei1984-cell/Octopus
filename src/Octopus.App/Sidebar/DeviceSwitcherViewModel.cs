@@ -103,7 +103,18 @@ public sealed partial class DeviceSwitcherViewModel : ObservableObject, IDisposa
         Rebuild();
     });
 
-    private void OnCloudChanged() => UiContext.Run(Rebuild);
+    private void OnCloudChanged() => UiContext.Run(() =>
+    {
+        PruneRetiredCloudOrphans();
+        Rebuild();
+    });
+
+    /// <summary>Refreshes cached account/cloud state when the user opens the top-left switcher popover.</summary>
+    public void RefreshOnOpen()
+    {
+        _cloud?.RefreshIfStale(AccountDevicesCacheLifetime);
+        Rebuild();
+    }
 
     private void OnRelayChanged() => UiContext.Run(() =>
     {
@@ -323,6 +334,7 @@ public sealed partial class DeviceSwitcherViewModel : ObservableObject, IDisposa
         // 2. Paired remote Octopus hosts + account's Cloud computer (even when hibernated or before initial pairing)
         var cloudMachine = _cloud?.Machine;
         var cloudDeviceId = cloudMachine?.DeviceId;
+        var allAccountDevicesById = _accountDevices.ToDictionary(device => device.Id, StringComparer.Ordinal);
         var accountDevicesById = _accountDevices
             .Where(device => !device.Current && device.Kind is not ("phone" or "cloud"))
             .ToDictionary(device => device.Id, StringComparer.Ordinal);
@@ -355,15 +367,17 @@ public sealed partial class DeviceSwitcherViewModel : ObservableObject, IDisposa
         var renderedRemoteIds = new HashSet<string>(StringComparer.Ordinal);
         foreach (var (hostId, name) in remoteIds
             .OrderByDescending(kv => string.Equals(kv.Key, cloudDeviceId, StringComparison.Ordinal))
+            .ThenByDescending(kv => _remoteRuntime?.Hosts.Find(kv.Key) is not null)
             .ThenBy(kv => kv.Value, StringComparer.CurrentCultureIgnoreCase))
         {
             var isCloud = string.Equals(hostId, cloudDeviceId, StringComparison.Ordinal);
-            var isPaired = _remoteRuntime?.Hosts.Peers.Any(peer => peer.Id == hostId) == true;
+            var isPaired = _remoteRuntime?.Hosts.Find(hostId) is not null;
             if (!isCloud && !isPaired && accountDevicesById.ContainsKey(hostId))
             {
                 continue;
             }
-            var entry = BuildRemoteDevice(hostId, name, activeKey, isCloud ? cloudMachine : null);
+            allAccountDevicesById.TryGetValue(hostId, out var accountDevice);
+            var entry = BuildRemoteDevice(hostId, name, activeKey, isCloud ? cloudMachine : null, isPaired, accountDevice);
             renderedRemoteIds.Add(hostId);
             RemoteDevices.Add(entry);
             AllDevices.Add(entry);
@@ -504,6 +518,7 @@ public sealed partial class DeviceSwitcherViewModel : ObservableObject, IDisposa
             {
                 _accountDevices = devices;
                 _accountDevicesAccountId = _relay?.Account?.Id;
+                PruneRetiredCloudOrphans();
             }
             Rebuild();
         });
@@ -590,18 +605,27 @@ public sealed partial class DeviceSwitcherViewModel : ObservableObject, IDisposa
             changeIcon: ChangeDeviceIconAsync);
     }
 
-    private DeviceEntryViewModel BuildRemoteDevice(string hostId, string name, string activeKey, Octopus.Remote.Relay.CloudMachineInfo? cloudMachine = null)
+    private DeviceEntryViewModel BuildRemoteDevice(
+        string hostId,
+        string name,
+        string activeKey,
+        Octopus.Remote.Relay.CloudMachineInfo? cloudMachine = null,
+        bool isPaired = false,
+        RelayDevice? accountDevice = null)
     {
         var key = DeviceKeys.Remote(hostId);
         var state = _remoteRuntime?.StateOf(hostId) ?? RemoteHostState.Disconnected;
         var throughRelay = _remoteRuntime?.IsThroughRelay(hostId) ?? false;
-        var peer = _remoteRuntime?.Hosts.Peers.FirstOrDefault(p => p.Id == hostId);
+        var peer = _remoteRuntime?.Hosts.Find(hostId);
         var isCloud = cloudMachine is not null;
+        var isOrphaned = !isCloud && !isPaired;
         var address = isCloud
             ? AppLangResources.Get(AppLangResourceKind.AccountCloudDeviceBadge)
-            : throughRelay
-                ? AppLangResources.Get(AppLangResourceKind.SettingsRemoteHostsViaRelay)
-                : peer?.Addresses.FirstOrDefault() ?? hostId;
+            : isOrphaned
+                ? AppLangResources.Get(AppLangResourceKind.DeviceOrphanedSubtitle)
+                : throughRelay || peer?.Addresses.Count == 0
+                    ? AppLangResources.Get(AppLangResourceKind.SettingsRemoteHostsViaRelay)
+                    : peer?.Addresses.FirstOrDefault() ?? hostId;
 
         var (status, statusText) = state switch
         {
@@ -624,6 +648,15 @@ public sealed partial class DeviceSwitcherViewModel : ObservableObject, IDisposa
             _ when isCloud && cloudMachine!.State == "hibernated" => (
                 DeviceConnectionStatus.Offline,
                 AppLangResources.Get(AppLangResourceKind.AccountCloudStateHibernated)),
+            _ when isCloud && cloudMachine!.State == "running" => (
+                DeviceConnectionStatus.Offline,
+                AppLangResources.Get(AppLangResourceKind.SettingsRemoteHostsStateOffline)),
+            _ when isPaired && accountDevice is { Online: false } => (
+                DeviceConnectionStatus.Offline,
+                AppLangResources.Get(AppLangResourceKind.DeviceStatusOffline)),
+            _ when isPaired => (
+                DeviceConnectionStatus.Offline,
+                AppLangResources.Get(AppLangResourceKind.SettingsRemoteHostsStateOffline)),
             _ => (
                 DeviceConnectionStatus.Offline,
                 AppLangResources.Get(AppLangResourceKind.DeviceStatusOffline)),
@@ -657,9 +690,13 @@ public sealed partial class DeviceSwitcherViewModel : ObservableObject, IDisposa
             isDone: done,
             select: SelectDevice,
             changeIcon: ChangeDeviceIconAsync,
-            reconnect: ReconnectDeviceAsync,
+            reconnect: isOrphaned ? null : ReconnectDeviceAsync,
             isCloud: isCloud,
-            cloudMachineId: cloudMachine?.Id);
+            cloudMachineId: cloudMachine?.Id,
+            isPaired: isPaired,
+            isOrphaned: isOrphaned,
+            disconnect: isOrphaned ? null : DisconnectDeviceAsync,
+            remove: isOrphaned ? RemoveOrphanDeviceAsync : null);
     }
 
     internal static string FormatCloudStage(string? stage) => stage switch
@@ -759,7 +796,7 @@ public sealed partial class DeviceSwitcherViewModel : ObservableObject, IDisposa
             }
             return;
         }
-        if (device is { IsRemote: true, TargetId: { } hostId } && _remoteProjects is not null)
+        if (device is { IsRemote: true, IsOrphaned: false, TargetId: { } hostId } && _remoteProjects is not null)
         {
             if (device.IsOffline)
             {
@@ -844,19 +881,119 @@ public sealed partial class DeviceSwitcherViewModel : ObservableObject, IDisposa
         }
     }
 
-    public Task ReconnectDeviceAsync(DeviceEntryViewModel device)
+    public async Task ReconnectDeviceAsync(DeviceEntryViewModel device)
     {
-        if (device is not { IsRemote: true, TargetId: { } hostId }) return Task.CompletedTask;
+        if (device is not { IsRemote: true, IsOrphaned: false, TargetId: { } hostId }) return;
         if (device.IsCloud && _cloud is not null)
         {
-            return _cloud.ConnectCloudHostAsync(hostId);
+            await _cloud.ConnectCloudHostAsync(hostId);
+            return;
         }
         if (_remoteProjects is not null)
         {
-            return _remoteProjects.ConnectQuietlyAsync(hostId);
+            await _remoteProjects.ConnectQuietlyAsync(hostId);
+            if (_remoteRuntime?.StateOf(hostId) == RemoteHostState.Connected && device.ProjectCount == 0)
+            {
+                await _remoteProjects.ImportHostProjectsAsync(hostId);
+            }
+            return;
         }
+        if (_remoteRuntime is not null)
+        {
+            try { await _remoteRuntime.ConnectAsync(hostId); }
+            catch (Exception e) when (e is IOException or HandshakeException or Octopus.Remote.Protocol.RemoteException
+                                          or System.Net.WebSockets.WebSocketException or System.Net.Sockets.SocketException
+                                          or ObjectDisposedException)
+            {
+            }
+        }
+    }
+
+    public async Task DisconnectDeviceAsync(DeviceEntryViewModel device)
+    {
+        if (device is not { IsRemote: true, IsOrphaned: false, TargetId: { } hostId } || _remoteRuntime is null) return;
+        await _remoteRuntime.DisconnectAsync(hostId);
+    }
+
+    public Task RemoveOrphanDeviceAsync(DeviceEntryViewModel device)
+    {
+        if (device is not { IsOrphaned: true, TargetId: { } hostId }) return Task.CompletedTask;
+        DeleteDeviceIcon(device.Key);
+        _projects.RemoveRemoteHostProjects(hostId);
         return Task.CompletedTask;
     }
+
+    private bool _pruningOrphans;
+
+    /// <summary>
+    /// Cleans up leftover project-only ghost entries left behind by Octopus Cloud containers that were reset or deleted
+    /// before automatic cleanup existed (unpaired 26-char device IDs absent from the account's live devices whose projects
+    /// live under the Cloud container's <c>/home/octo</c> home directory).
+    /// </summary>
+    private void PruneRetiredCloudOrphans()
+    {
+        if (_pruningOrphans) return;
+        var accountId = _relay?.Account?.Id;
+        if (accountId is null || _accountDevicesAccountId != accountId || _cloud?.CloudEnabled != true)
+        {
+            return;
+        }
+
+        var currentCloudDeviceId = _cloud.Machine?.DeviceId;
+        var knownAccountIds = _accountDevices.Select(d => d.Id).ToHashSet(StringComparer.Ordinal);
+        var orphanHostIds = _projects.Projects
+            .Where(p => p.RemoteHost is { Length: > 0 })
+            .GroupBy(p => p.RemoteHost!, StringComparer.Ordinal)
+            .Where(group =>
+            {
+                var hostId = group.Key;
+                if (string.Equals(hostId, currentCloudDeviceId, StringComparison.Ordinal)) return false;
+                if (_remoteRuntime?.Hosts.Find(hostId) is not null) return false;
+                if (knownAccountIds.Contains(hostId)) return false;
+                if (!IsDeviceId(hostId)) return false;
+                return group.All(IsCloudHomeProject);
+            })
+            .Select(group => group.Key)
+            .ToList();
+
+        if (orphanHostIds.Count == 0)
+        {
+            return;
+        }
+
+        _pruningOrphans = true;
+        try
+        {
+            var fallback = !string.IsNullOrWhiteSpace(currentCloudDeviceId)
+                ? DeviceKeys.Remote(currentCloudDeviceId)
+                : DeviceKeys.Local;
+            foreach (var hostId in orphanHostIds)
+            {
+                DeleteDeviceIcon(DeviceKeys.Remote(hostId));
+                _projects.RemoveRemoteHostProjects(hostId, fallback);
+            }
+        }
+        finally
+        {
+            _pruningOrphans = false;
+        }
+    }
+
+    private void DeleteDeviceIcon(string deviceKey)
+    {
+        var previousImage = _projects.GetDeviceAppearance(deviceKey)?.Image;
+        if (!string.IsNullOrEmpty(previousImage))
+        {
+            _icons?.Delete(previousImage);
+        }
+    }
+
+    private static bool IsDeviceId(string value) =>
+        value.Length == 26 && value.All(c => (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9'));
+
+    private static bool IsCloudHomeProject(Project project) =>
+        string.Equals(project.Path, "/home/octo", StringComparison.Ordinal)
+        || project.Path.StartsWith("/home/octo/", StringComparison.Ordinal);
 
     [RelayCommand]
     private Task ChangeCurrentIconAsync() => CurrentDevice is { } current ? ChangeDeviceIconAsync(current) : Task.CompletedTask;

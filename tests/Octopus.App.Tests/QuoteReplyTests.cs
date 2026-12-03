@@ -34,17 +34,20 @@ public sealed class QuoteReplyTests
         Assert.Equal("> aaaaaaaaaa\n> " + QuoteText.Ellipsis, quote);
     }
 
-    [Theory]
-    [InlineData("", 0, "> q\n\n", 5)]
-    [InlineData("看这句", 3, "看这句\n> q\n\n", 9)]
-    [InlineData("上一行\n", 4, "上一行\n> q\n\n", 9)]
-    [InlineData("前后", 1, "前\n> q\n\n后", 7)]
-    public void Insert_puts_the_quote_on_its_own_lines_and_the_caret_under_it(string draft, int caret, string expected, int expectedCaret)
+    [Fact]
+    public void Compose_puts_each_quote_block_ahead_of_the_prompt()
     {
-        var result = QuoteText.Insert(draft, caret, "> q");
+        Assert.Equal("跟进", QuoteText.Compose([], "跟进"));
+        Assert.Equal("> a\n\n跟进", QuoteText.Compose(["a"], "跟进"));
+        Assert.Equal("> a\n> b\n\n> c", QuoteText.Compose(["a\nb", "c"], ""));
+        Assert.Equal("跟进", QuoteText.Compose([" \n "], "跟进"));
+    }
 
-        Assert.Equal(expected, result.Text);
-        Assert.Equal(expectedCaret, result.Caret);
+    [Fact]
+    public void Preview_collapses_whitespace_and_cuts_a_long_quote()
+    {
+        Assert.Equal("第一行 第二行", QuoteText.Preview("  第一行\n\n  第二行 "));
+        Assert.Equal("abc" + QuoteText.Ellipsis, QuoteText.Preview("abcdef", 3));
     }
 
     [AvaloniaFact, FreshApp]
@@ -74,14 +77,19 @@ public sealed class QuoteReplyTests
             window.Show();
             await WaitUntilAsync(() => vm.State == AgentGuiState.Ready && vm.CanForkSession);
 
-            // Quote reply: under what is already typed, caret under the quote.
+            // Quote reply: a card above the composer; the draft text stays as typed.
             vm.InputText = "这里不对";
-            vm.ComposerCaretIndex = vm.InputText.Length;
             vm.QuoteSelectionCommand.Execute("第一行\n第二行");
-            Assert.Equal("这里不对\n> 第一行\n> 第二行\n\n", vm.InputText);
-            Assert.Equal(vm.InputText.Length, vm.ComposerCaretIndex);
+            Assert.Equal("这里不对", vm.InputText);
+            var card = Assert.Single(vm.Quotes);
+            Assert.Equal("第一行 第二行", card.Preview);
+            Assert.True(vm.HasQuotes);
             vm.QuoteSelectionCommand.Execute("  ");
-            Assert.Equal("这里不对\n> 第一行\n> 第二行\n\n", vm.InputText);
+            vm.QuoteSelectionCommand.Execute("第一行\n第二行"); // the same text is not staged twice
+            Assert.Single(vm.Quotes);
+            card.RemoveCommand.Execute(null);
+            Assert.Empty(vm.Quotes);
+            Assert.False(vm.HasQuotes);
 
             // Side quest: a forked tab under the source, with the quote (and a mention of the source) waiting as a draft.
             var itemsBefore = project.Items.Count;
@@ -94,7 +102,8 @@ public sealed class QuoteReplyTests
             Assert.Equal("> 术语 X 是什么意思\n\n", child.Launch?.DraftText);
 
             // The composer of the source is left alone.
-            Assert.Equal("这里不对\n> 第一行\n> 第二行\n\n", vm.InputText);
+            Assert.Equal("这里不对", vm.InputText);
+            Assert.Empty(vm.Quotes);
 
             var childView = Assert.IsType<AgentGuiTabView>(registry.GetOrCreate(project, child));
             var childVm = Assert.IsType<AgentGuiTabViewModel>(childView.DataContext);

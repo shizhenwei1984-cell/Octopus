@@ -43,18 +43,6 @@
                 <Setter Property="Background" Value="{arc:ArcDesignTokenResource AccentSubtle}" />
             </Style>
         </Style>
-        <Style Selector="lucide|LucideIcon.sectionChevron">
-            <Setter Property="RenderTransform" Value="rotate(0deg)" />
-            <Setter Property="RenderTransformOrigin" Value="50%,50%" />
-            <Setter Property="Transitions">
-                <Transitions>
-                    <TransformOperationsTransition Property="RenderTransform" Duration="0:0:0.18" Easing="CubicEaseOut" />
-                </Transitions>
-            </Setter>
-        </Style>
-        <Style Selector="lucide|LucideIcon.sectionChevron.expanded">
-            <Setter Property="RenderTransform" Value="rotate(90deg)" />
-        </Style>
     </UserControl.Styles>
     <UserControl.DataTemplates>
         <DataTemplate DataType="agents:CommandFieldViewModel">
@@ -543,6 +531,30 @@
                                 AutomationProperties.Name="{l:AppLangResource SettingsCollabAllowRemoteHosts}"
                                 IsChecked="{Binding CollabAllowRemoteHosts, Mode=TwoWay}" />
                 </Grid>
+                <Border Height="1" Background="{arc:ArcDesignTokenResource BorderSubtle}" IsVisible="{Binding HasCollabDevices}" />
+                <StackPanel Spacing="6" IsVisible="{Binding HasCollabDevices}">
+                    <StackPanel Orientation="Horizontal" Spacing="5">
+                        <TextBlock Classes="name" Text="{Binding CollabDevicesTitle}" VerticalAlignment="Center" />
+                        <settings:SettingHelpTip Tip="{Binding CollabDevicesHint}" />
+                    </StackPanel>
+                    <ItemsControl ItemsSource="{Binding CollabDevices}">
+                        <ItemsControl.ItemTemplate>
+                            <DataTemplate x:DataType="agents:CollabDeviceRow">
+                                <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="8" Margin="0,2">
+                                    <lucide:LucideIcon Kind="Monitor" Size="13" VerticalAlignment="Center"
+                                                       Foreground="{arc:ArcDesignTokenResource TextMuted}" />
+                                    <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
+                                        <TextBlock Text="{Binding Name}" VerticalAlignment="Center" />
+                                        <TextBlock Classes="hint" Text="{Binding StateText}" VerticalAlignment="Center" />
+                                    </StackPanel>
+                                    <arc:Switch Grid.Column="2" VerticalAlignment="Center"
+                                                AutomationProperties.Name="{Binding Name}"
+                                                IsChecked="{Binding Mentionable, Mode=TwoWay}" />
+                                </Grid>
+                            </DataTemplate>
+                        </ItemsControl.ItemTemplate>
+                    </ItemsControl>
+                </StackPanel>
                 <Border Height="1" Background="{arc:ArcDesignTokenResource BorderSubtle}" IsVisible="{Binding CollabEnabled}" />
                 <Grid ColumnDefinitions="*,Auto" ColumnSpacing="12" IsVisible="{Binding CollabEnabled}">
                     <StackPanel Orientation="Horizontal" Spacing="5" VerticalAlignment="Center">
@@ -606,15 +618,16 @@
                     Padding="4,6"
                     Command="{Binding ToggleNotInstalledCommand}"
                     AutomationProperties.Name="{Binding NotInstalledTitle}">
-                <StackPanel Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
-                    <lucide:LucideIcon Classes="sectionChevron"
+                <Grid ColumnDefinitions="*,Auto" ColumnSpacing="8">
+                    <TextBlock Grid.Column="0" Classes="group" Text="{Binding NotInstalledTitle}" VerticalAlignment="Center" />
+                    <lucide:LucideIcon Grid.Column="1"
+                                       Classes="disclosure-chevron"
                                        Classes.expanded="{Binding IsNotInstalledExpanded}"
-                                       Kind="ChevronRight"
+                                       Kind="ChevronDown"
                                        Size="14"
                                        Foreground="{arc:ArcDesignTokenResource TextSecondary}"
                                        VerticalAlignment="Center" />
-                    <TextBlock Classes="group" Text="{Binding NotInstalledTitle}" VerticalAlignment="Center" />
-                </StackPanel>
+                </Grid>
             </Button>
             <Border x:Name="NotInstalledListBorder"
                     BorderBrush="{arc:ArcDesignTokenResource BorderSubtle}"
@@ -718,19 +731,21 @@
                     Padding="4,6"
                     Command="{Binding ToggleRegistryCommand}"
                     AutomationProperties.Name="{Binding RegistryTitleText}">
-                <StackPanel Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
-                    <lucide:LucideIcon Classes="sectionChevron"
-                                       Classes.expanded="{Binding IsRegistryExpanded}"
-                                       Kind="ChevronRight"
-                                       Size="14"
-                                       Foreground="{arc:ArcDesignTokenResource TextSecondary}"
-                                       VerticalAlignment="Center" />
-                    <TextBlock Classes="group" Text="{Binding RegistryTitleText}" VerticalAlignment="Center" />
-                    <arc:Badge Size="Small"
+                <Grid ColumnDefinitions="Auto,Auto,*,Auto" ColumnSpacing="6">
+                    <TextBlock Grid.Column="0" Classes="group" Text="{Binding RegistryTitleText}" VerticalAlignment="Center" />
+                    <arc:Badge Grid.Column="1"
+                               Size="Small"
                                Tone="Neutral"
                                Content="{Binding RegistryBrowser.CurrentTargetKey}"
                                VerticalAlignment="Center" />
-                </StackPanel>
+                    <lucide:LucideIcon Grid.Column="3"
+                                       Classes="disclosure-chevron"
+                                       Classes.expanded="{Binding IsRegistryExpanded}"
+                                       Kind="ChevronDown"
+                                       Size="14"
+                                       Foreground="{arc:ArcDesignTokenResource TextSecondary}"
+                                       VerticalAlignment="Center" />
+                </Grid>
             </Button>
 
             <Border x:Name="AcpRegistryPanel"

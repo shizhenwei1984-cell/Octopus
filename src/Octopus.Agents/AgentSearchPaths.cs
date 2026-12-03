@@ -142,6 +142,8 @@ public static class AgentSearchPaths
         Add(Path.Combine(home, ".asdf", "shims"));
         var nvmDir = getEnv("NVM_DIR") ?? Path.Combine(home, ".nvm");
         AddVersioned(Path.Combine(nvmDir, "versions", "node"), "bin");
+        var unixFnmDir = getEnv("FNM_DIR");
+        if (!string.IsNullOrEmpty(unixFnmDir)) AddVersioned(Path.Combine(unixFnmDir, "node-versions"), Path.Combine("installation", "bin"));
         AddVersioned(Path.Combine(home, ".local", "share", "fnm", "node-versions"), Path.Combine("installation", "bin"));
         AddVersioned(Path.Combine(home, "Library", "Application Support", "fnm", "node-versions"), Path.Combine("installation", "bin"));
         Add("/opt/homebrew/bin");
@@ -152,11 +154,16 @@ public static class AgentSearchPaths
     }
 
     /// <summary>The same for this machine.</summary>
-    public static IReadOnlyList<string> ForThisMachine() =>
+    public static IReadOnlyList<string> ForThisMachine() => ForThisMachine(environment: null);
+
+    /// <summary>The same for this machine, preferring variables from <paramref name="environment"/> (e.g. a refreshed login shell) over the inherited process environment.</summary>
+    public static IReadOnlyList<string> ForThisMachine(IReadOnlyDictionary<string, string>? environment) =>
         Compute(
             Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),
             OperatingSystem.IsWindows(),
-            Environment.GetEnvironmentVariable,
+            name => environment is not null && environment.TryGetValue(name, out var value) && !string.IsNullOrWhiteSpace(value)
+                ? value
+                : Environment.GetEnvironmentVariable(name),
             Directory.Exists,
             directory => Directory.Exists(directory) ? Directory.GetDirectories(directory) : []);
 

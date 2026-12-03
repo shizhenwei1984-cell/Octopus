@@ -40,7 +40,7 @@ public sealed partial class SessionWorkspaceFilterChip(string key, string label,
 /// account with workspace filter chips and badges. A session is continued in its original workspace directory or moved to
 /// another agent.
 /// </summary>
-public sealed partial class SessionsPanelViewModel : ObservableObject
+public sealed partial class SessionsPanelViewModel : ObservableObject, IDisposable
 {
     /// <summary>Signal channels whose payload names the session a tab runs.</summary>
     private static readonly string[] SessionChannels = ["statusline", "session-start", "prompt-submit", "invocation", "stop"];
@@ -104,14 +104,18 @@ public sealed partial class SessionsPanelViewModel : ObservableObject
         _workspaces = workspaces;
         _pickers = pickers;
         _sessionStats = sessionStats;
-        _projects.Changed += (_, e) =>
-        {
-            if (e.Kind == ProjectChangeKind.Workspaces && _isActive && _projectPath is not null)
-            {
-                UiContext.PostToUi(() => _ = LoadAsync());
-            }
-        };
+        _projects.Changed += OnProjectsChanged;
     }
+
+    private void OnProjectsChanged(object? sender, ProjectChangedEventArgs e)
+    {
+        if (e.Kind == ProjectChangeKind.Workspaces && _isActive && _projectPath is not null)
+        {
+            UiContext.PostToUi(() => _ = LoadAsync());
+        }
+    }
+
+    public void Dispose() => _projects.Changed -= OnProjectsChanged;
 
     /// <summary>Agents with sessions in this folder, the most recently used first.</summary>
     public ObservableCollection<SessionAgentRowViewModel> Agents { get; } = [];
@@ -373,7 +377,7 @@ public sealed partial class SessionsPanelViewModel : ObservableObject
 
         foreach (var ws in project.Workspaces)
         {
-            if (string.IsNullOrWhiteSpace(ws.Path) || scopes.Any(s => SamePath(s.Path, ws.Path))) continue;
+            if (ws.IsOnOtherDevice() || string.IsNullOrWhiteSpace(ws.Path) || scopes.Any(s => SamePath(s.Path, ws.Path))) continue;
             scopes.Add(new SessionWorkspaceScope(ws.Id, ws.Path, ws.DisplayName, IsDefault: false));
         }
 

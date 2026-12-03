@@ -97,7 +97,9 @@ public static partial class SessionTranscriptExporter
     public static SessionExportDocument FromTimeline(
         SessionExportMetadata metadata,
         IEnumerable<AgentTimelineItem> timeline,
-        DateTimeOffset? exportedAt = null)
+        DateTimeOffset? exportedAt = null,
+        bool includeFullToolOutput = true,
+        bool includeDiffs = true)
     {
         ArgumentNullException.ThrowIfNull(metadata);
         ArgumentNullException.ThrowIfNull(timeline);
@@ -126,9 +128,9 @@ public static partial class SessionTranscriptExporter
                     var toolCalls = new List<SessionExportToolCall>(assistant.ToolCalls.Count);
                     foreach (var tool in assistant.ToolCalls)
                     {
-                        var fullOut = tool.ReadFullOutput();
+                        var fullOut = includeFullToolOutput ? tool.ReadFullOutput() : null;
                         var boundedSummary = BuildToolOutputSummary(tool);
-                        var fullDiff = tool.ReadFullDiff();
+                        var fullDiff = includeDiffs ? tool.ReadFullDiff() : null;
                         IReadOnlyList<string>? files = string.IsNullOrWhiteSpace(tool.PrimaryPath)
                             ? null
                             : [tool.PrimaryPath];

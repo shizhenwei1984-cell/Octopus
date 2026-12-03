@@ -116,6 +116,11 @@ public sealed partial class NewBotDialogViewModel : ObservableObject, IDisposabl
                 : HostOptions[0].Value?.ToString() ?? "local";
 
         RebuildAgentOptions();
+        if (_remoteHosts is not null)
+        {
+            _remoteHosts.StateChanged += OnRemoteHostStateChanged;
+            TriggerRemoteAgentRescanIfNeeded(SelectedHostKey);
+        }
         var groupOptions = new List<SelectOption>
         {
             new("", AppLangResources.Get(AppLangResourceKind.BotSettingsGroupNoGroup)),
@@ -188,7 +193,30 @@ public sealed partial class NewBotDialogViewModel : ObservableObject, IDisposabl
         if (_initialized)
         {
             RebuildAgentOptions();
+            TriggerRemoteAgentRescanIfNeeded(value);
         }
+    }
+
+    private void TriggerRemoteAgentRescanIfNeeded(string hostKey)
+    {
+        if (_remoteHosts is null || !hostKey.StartsWith("remote:", StringComparison.Ordinal)) return;
+        var peerId = hostKey["remote:".Length..];
+        if (peerId.Length > 0 && _remoteHosts.ClientOf(peerId) is not null)
+        {
+            _ = _remoteHosts.RefreshAgentsAsync(peerId, rescan: true, minInterval: TimeSpan.FromSeconds(5));
+        }
+    }
+
+    private void OnRemoteHostStateChanged(string hostId)
+    {
+        if (_disposed || !string.Equals(SelectedHostKey, "remote:" + hostId, StringComparison.Ordinal)) return;
+        UiContext.PostToUi(() =>
+        {
+            if (!_disposed && string.Equals(SelectedHostKey, "remote:" + hostId, StringComparison.Ordinal))
+            {
+                RebuildAgentOptions();
+            }
+        });
     }
 
     partial void OnSelectedAgentIdChanged(string value)
@@ -363,6 +391,7 @@ public sealed partial class NewBotDialogViewModel : ObservableObject, IDisposabl
     public void Dispose()
     {
         _disposed = true;
+        _remoteHosts?.StateChanged -= OnRemoteHostStateChanged;
         _modelDiscoveryCts?.Cancel();
         _modelDiscoveryCts?.Dispose();
         _modelDiscoveryCts = null;

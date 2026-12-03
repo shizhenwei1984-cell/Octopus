@@ -1,7 +1,6 @@
 using CommunityToolkit.Mvvm.ComponentModel;
 using Octopus.App.Common;
 using Octopus.Git;
-using TKCode.Arc.Icons.Lucide;
 
 namespace Octopus.App.Explorer.Git;
 
@@ -22,10 +21,6 @@ public sealed partial class GitCommitRowViewModel(GitCommit commit) : Observable
 
     /// <summary>"Author · 3 h ago".</summary>
     public string Meta => $"{Commit.Author} · {RelativeTime.Format(Commit.Date, DateTimeOffset.Now)}";
-
-    public LucideIconKind ChevronIcon => IsExpanded ? LucideIconKind.ChevronDown : LucideIconKind.ChevronRight;
-
-    partial void OnIsExpandedChanged(bool value) => OnPropertyChanged(nameof(ChevronIcon));
 }
 
 /// <summary>A file an opened commit changed; a click shows what the commit did to it.</summary>

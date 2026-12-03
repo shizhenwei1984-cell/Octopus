@@ -27,7 +27,7 @@ public sealed class BotGroupService : IBotGroupService, IDisposable
     private readonly ConcurrentDictionary<string, CancellationTokenSource> _operationCts = new(StringComparer.Ordinal);
     private readonly ConcurrentDictionary<string, BotGroupPendingApproval> _approvals = new(StringComparer.Ordinal);
     private readonly ConcurrentDictionary<string, WiredTabRegistration> _wiredTabs = new(StringComparer.Ordinal);
-    private readonly ConcurrentDictionary<string, bool> _groupWorkingCache = new(StringComparer.Ordinal);
+    private readonly ConcurrentDictionary<string, RoomDigest> _roomDigests = new(StringComparer.Ordinal);
     private readonly object _wireGate = new();
     private bool _loaded;
 
@@ -98,7 +98,7 @@ public sealed class BotGroupService : IBotGroupService, IDisposable
     public void Load()
     {
         _store.Load();
-        _groupWorkingCache.Clear();
+        _roomDigests.Clear();
         _loaded = true;
         Changed?.Invoke(this, new BotGroupChangedEventArgs(BotGroupChangeKind.Groups));
     }
@@ -327,7 +327,7 @@ public sealed class BotGroupService : IBotGroupService, IDisposable
             ClearApprovalsForGroup(groupId);
             _store.Update(d => d.Groups.RemoveAll(g => g.Id == groupId));
             _store.DeleteRoom(groupId);
-            _groupWorkingCache.TryRemove(groupId, out _);
+            _roomDigests.TryRemove(groupId, out _);
 
             if (string.Equals(_bots.ActiveGroupId, groupId, StringComparison.Ordinal))
             {
@@ -882,7 +882,7 @@ public sealed class BotGroupService : IBotGroupService, IDisposable
             }
             else
             {
-                _groupWorkingCache[group.Id] = HasQueuedOrRunningTurns(room);
+                _roomDigests[group.Id] = RoomDigest.Of(room);
             }
 
             foreach (var pending in room.PendingDeliveries.ToList())
@@ -938,74 +938,22 @@ public sealed class BotGroupService : IBotGroupService, IDisposable
         }
 
         var normalizedThread = string.IsNullOrWhiteSpace(threadId) ? null : threadId;
-        var room = _store.ReadRoom(groupId);
+        var recorded = DigestOf(groupId).FilesByThread.GetOrAdd(normalizedThread ?? "", _ => CollectPersistedFiles(_store.ReadRoom(groupId), normalizedThread));
         var merged = new Dictionary<string, ImpactedFileAccumulator>(StringComparer.OrdinalIgnoreCase);
-        var persistedByChatPath = new Dictionary<(string ChatId, string Path), (int Added, int Removed)>(ChatPathComparer.Instance);
-
-        var roomMessages = room.Messages
-            .Where(m => string.Equals(m.ThreadId, normalizedThread, StringComparison.Ordinal))
-            .OrderBy(m => m.Sequence);
-
-        foreach (var msg in roomMessages)
+        var persistedByChatPath = recorded.ByChatPath;
+        foreach (var file in recorded.Files)
         {
-            foreach (var turn in msg.Turns)
-            {
-                if (turn.ImpactedFiles is not { Count: > 0 })
-                {
-                    continue;
-                }
-                var updatedAt = turn.CompletedAt ?? turn.CreatedAt;
-                var botDef = _bots.Bots.FirstOrDefault(b => string.Equals(b.Id, turn.BotId, StringComparison.Ordinal));
-                var botName = botDef?.Name ?? turn.BotName;
-                var botColor = botDef?.Color ?? turn.BotColor;
-
-                foreach (var change in turn.ImpactedFiles)
-                {
-                    if (string.IsNullOrWhiteSpace(change.Path))
-                    {
-                        continue;
-                    }
-                    var path = change.Path.Trim();
-                    var kind = NormalizeFileChangeKind(change.Kind);
-                    if (merged.TryGetValue(path, out var acc))
-                    {
-                        acc.Kind = kind;
-                        acc.BotId = turn.BotId;
-                        acc.BotName = botName;
-                        acc.BotColor = botColor;
-                        acc.ChatId = turn.ChatId;
-                        acc.AddedLines += change.AddedLines;
-                        acc.RemovedLines += change.RemovedLines;
-                        if (updatedAt > acc.UpdatedAt)
-                        {
-                            acc.UpdatedAt = updatedAt;
-                        }
-                    }
-                    else
-                    {
-                        merged[path] = new ImpactedFileAccumulator(
-                            path,
-                            kind,
-                            turn.BotId,
-                            botName,
-                            botColor,
-                            turn.ChatId,
-                            change.AddedLines,
-                            change.RemovedLines,
-                            updatedAt);
-                    }
-
-                    var key = (turn.ChatId, path);
-                    if (persistedByChatPath.TryGetValue(key, out var prev))
-                    {
-                        persistedByChatPath[key] = (prev.Added + change.AddedLines, prev.Removed + change.RemovedLines);
-                    }
-                    else
-                    {
-                        persistedByChatPath[key] = (change.AddedLines, change.RemovedLines);
-                    }
-                }
-            }
+            var botDef = _bots.Bots.FirstOrDefault(b => string.Equals(b.Id, file.BotId, StringComparison.Ordinal));
+            merged[file.Path] = new ImpactedFileAccumulator(
+                file.Path,
+                file.Kind,
+                file.BotId,
+                botDef?.Name ?? file.BotName,
+                botDef?.Color ?? file.BotColor,
+                file.ChatId,
+                file.AddedLines,
+                file.RemovedLines,
+                file.UpdatedAt);
         }
 
         // Also scan any open live member sessions so edits appear immediately during active turns.
@@ -1072,6 +1020,71 @@ public sealed class BotGroupService : IBotGroupService, IDisposable
             .ToList();
     }
 
+    // The recorded part of GetImpactedFiles: the same merge as before, over messages already in Sequence order
+    // (NormalizeRoom keeps them so), with each turn's own bot name and color standing in until they are resolved.
+    private static PersistedFiles CollectPersistedFiles(BotGroupRoomDocument room, string? normalizedThread)
+    {
+        var merged = new Dictionary<string, ImpactedFileAccumulator>(StringComparer.OrdinalIgnoreCase);
+        var byChatPath = new Dictionary<(string ChatId, string Path), (int Added, int Removed)>(ChatPathComparer.Instance);
+        foreach (var msg in room.Messages)
+        {
+            if (!string.Equals(msg.ThreadId, normalizedThread, StringComparison.Ordinal))
+            {
+                continue;
+            }
+            foreach (var turn in msg.Turns)
+            {
+                if (turn.ImpactedFiles is not { Count: > 0 })
+                {
+                    continue;
+                }
+                var updatedAt = turn.CompletedAt ?? turn.CreatedAt;
+                foreach (var change in turn.ImpactedFiles)
+                {
+                    if (string.IsNullOrWhiteSpace(change.Path))
+                    {
+                        continue;
+                    }
+                    var path = change.Path.Trim();
+                    var kind = NormalizeFileChangeKind(change.Kind);
+                    if (merged.TryGetValue(path, out var acc))
+                    {
+                        acc.Kind = kind;
+                        acc.BotId = turn.BotId;
+                        acc.BotName = turn.BotName;
+                        acc.BotColor = turn.BotColor;
+                        acc.ChatId = turn.ChatId;
+                        acc.AddedLines += change.AddedLines;
+                        acc.RemovedLines += change.RemovedLines;
+                        if (updatedAt > acc.UpdatedAt)
+                        {
+                            acc.UpdatedAt = updatedAt;
+                        }
+                    }
+                    else
+                    {
+                        merged[path] = new ImpactedFileAccumulator(
+                            path,
+                            kind,
+                            turn.BotId,
+                            turn.BotName,
+                            turn.BotColor,
+                            turn.ChatId,
+                            change.AddedLines,
+                            change.RemovedLines,
+                            updatedAt);
+                    }
+
+                    var key = (turn.ChatId, path);
+                    byChatPath[key] = byChatPath.TryGetValue(key, out var prev)
+                        ? (prev.Added + change.AddedLines, prev.Removed + change.RemovedLines)
+                        : (change.AddedLines, change.RemovedLines);
+                }
+            }
+        }
+        return new PersistedFiles([.. merged.Values.Select(a => a.ToRecord())], byChatPath);
+    }
+
     internal void RecordTurnFileChanges(string groupId, string operationId, IReadOnlyList<BotGroupFileChange> changes)
     {
         if (string.IsNullOrWhiteSpace(groupId) || string.IsNullOrWhiteSpace(operationId) || changes.Count == 0)
@@ -1123,37 +1136,63 @@ public sealed class BotGroupService : IBotGroupService, IDisposable
                 return true;
             }
         }
-        if (_groupWorkingCache.TryGetValue(groupId, out var cached))
-        {
-            return cached;
-        }
-        var working = HasQueuedOrRunningTurns(_store.ReadRoom(groupId));
-        _groupWorkingCache[groupId] = working;
-        return working;
+        return DigestOf(groupId).IsWorking;
     }
 
+    // Every change of a room goes through here, so its digest is worked out once per change instead of on every look.
     private BotGroupRoomDocument UpdateRoomTracked(string groupId, Action<BotGroupRoomDocument> mutate) =>
         _store.UpdateRoom(groupId, doc =>
         {
             mutate(doc);
-            _groupWorkingCache[groupId] = HasQueuedOrRunningTurns(doc);
+            _roomDigests[groupId] = RoomDigest.Of(doc);
         });
 
-    private static bool HasQueuedOrRunningTurns(BotGroupRoomDocument doc)
+    private RoomDigest DigestOf(string groupId) =>
+        _roomDigests.GetOrAdd(groupId, static (id, store) => RoomDigest.Of(store.ReadRoom(id)), _store);
+
+    /// <summary>
+    /// What a room's turns amount to, worked out once per change of the room (<see cref="UpdateRoomTracked"/> is the only
+    /// writer) rather than by scanning the whole transcript on every look: which members have a turn queued or running,
+    /// and, per thread, the files finished turns changed.
+    /// </summary>
+    private sealed class RoomDigest
     {
-        var messages = doc.Messages;
-        for (var i = messages.Count - 1; i >= 0; i--)
+        private readonly HashSet<string> _busy;
+
+        private RoomDigest(HashSet<string> busy) => _busy = busy;
+
+        public bool IsWorking => _busy.Count > 0;
+
+        public ConcurrentDictionary<string, PersistedFiles> FilesByThread { get; } = new(StringComparer.Ordinal);
+
+        public bool IsBusy(string? threadId, string botId) => _busy.Contains(Key(threadId, botId));
+
+        public static RoomDigest Of(BotGroupRoomDocument doc)
         {
-            var turns = messages[i].Turns;
-            for (var t = 0; t < turns.Count; t++)
+            var busy = new HashSet<string>(StringComparer.Ordinal);
+            var messages = doc.Messages;
+            for (var i = 0; i < messages.Count; i++)
             {
-                if (turns[t].Status is BotGroupTurnStatus.Queued or BotGroupTurnStatus.Running)
+                var turns = messages[i].Turns;
+                for (var t = 0; t < turns.Count; t++)
                 {
-                    return true;
+                    if (turns[t].Status is BotGroupTurnStatus.Queued or BotGroupTurnStatus.Running)
+                    {
+                        busy.Add(Key(messages[i].ThreadId, turns[t].BotId));
+                    }
                 }
             }
+            return new RoomDigest(busy);
         }
-        return false;
+
+        private static string Key(string? threadId, string botId) => (threadId ?? "") + "\n" + botId;
+    }
+
+    /// <summary>The files a room's recorded turns changed in one thread, merged in transcript order; bot names are resolved when read.</summary>
+    private sealed class PersistedFiles(IReadOnlyList<BotGroupImpactedFile> files, Dictionary<(string ChatId, string Path), (int Added, int Removed)> byChatPath)
+    {
+        public IReadOnlyList<BotGroupImpactedFile> Files { get; } = files;
+        public IReadOnlyDictionary<(string ChatId, string Path), (int Added, int Removed)> ByChatPath { get; } = byChatPath;
     }
 
     public void OpenMemberSessionInspector(string botId, string chatId)
@@ -1184,16 +1223,11 @@ public sealed class BotGroupService : IBotGroupService, IDisposable
 
         try
         {
-            var room = _store.ReadRoom(groupId);
-            isRunning = room.Messages.Any(m =>
-                string.Equals(m.ThreadId ?? "", threadId ?? "", StringComparison.Ordinal)
-                && m.Turns.Any(t =>
-                    string.Equals(t.BotId, botId, StringComparison.Ordinal)
-                    && t.Status is BotGroupTurnStatus.Queued or BotGroupTurnStatus.Running));
+            isRunning = DigestOf(groupId).IsBusy(threadId, botId);
 
             if (TryGetLiveAgentTab(member.ChatId) is { } liveVm)
             {
-                var lastTurn = liveVm.Timeline.ToArray().OfType<AssistantTurnItem>().LastOrDefault();
+                var lastTurn = LastAssistantTurn(liveVm.Timeline);
                 if (lastTurn is not null)
                 {
                     if (lastTurn.IsStreaming)
@@ -1224,6 +1258,19 @@ public sealed class BotGroupService : IBotGroupService, IDisposable
             currentTool,
             toolCount,
             hasPending);
+    }
+
+    // From the end: a member session's timeline only grows, and this runs for every streamed preview.
+    private static AssistantTurnItem? LastAssistantTurn(AgentTimelineCollection timeline)
+    {
+        for (var i = timeline.Count - 1; i >= 0; i--)
+        {
+            if (timeline[i] is AssistantTurnItem turn)
+            {
+                return turn;
+            }
+        }
+        return null;
     }
 
     public IReadOnlyList<BotGroupTraceStep> GetMemberTraceSteps(string groupId, string? threadId, string botId)

@@ -37,6 +37,12 @@ public sealed class DelegateTaskTool : ICollabTool
             },
             ["model"] = new JsonObject { ["type"] = "string", ["description"] = "Optional model id override for the target agent." },
             ["effort"] = new JsonObject { ["type"] = "string", ["description"] = "Optional reasoning effort override." },
+            ["device"] = new JsonObject
+            {
+                ["type"] = "string",
+                ["description"] = "Optional device_id from list_peers.devices: runs the agent on that other computer, in a new git worktree "
+                    + "of your project there made from your current HEAD (always worktree isolation; nothing is merged back automatically).",
+            },
             ["project_id"] = new JsonObject { ["type"] = "string", ["description"] = "Optional remote project id from list_peers.remote_projects: starts the agent on that other computer (isolation 'shared' only)." },
             ["account"] = new JsonObject
             {
@@ -104,6 +110,7 @@ public sealed class DelegateTaskTool : ICollabTool
             Effort = args.Str("effort"),
             ContextFiles = args.StringList("context_files"),
             ProjectId = args.Str("project_id"),
+            Device = args.Str("device"),
             RemoteGuarantees = guarantees,
             Account = account,
             BatchId = batchId,

@@ -16,17 +16,9 @@
                             Command="{Binding ToggleCommand}"
                             DataContextChanged="OnBotRowDataContextChanged"
                             AutomationProperties.Name="{Binding Name}">
-                        <Grid ColumnDefinitions="Auto,Auto,*,Auto,Auto,Auto" ColumnSpacing="6" Margin="4,0,4,0">
-                            <!-- Expand/collapse chevron -->
-                            <Panel Width="12" VerticalAlignment="Center">
-                                <lucide:LucideIcon Kind="ChevronDown" Size="12" IsVisible="{Binding IsExpanded}"
-                                                   Foreground="{arc:ArcDesignTokenResource TextMuted}" />
-                                <lucide:LucideIcon Kind="ChevronRight" Size="12" IsVisible="{Binding !IsExpanded}"
-                                                   Foreground="{arc:ArcDesignTokenResource TextMuted}" />
-                            </Panel>
-
+                        <Grid ColumnDefinitions="Auto,*,Auto,Auto,Auto,Auto" ColumnSpacing="6" Margin="4,0,4,0">
                             <!-- Bot avatar (image / icon / initial) + small agent accent dot -->
-                            <Grid Grid.Column="1" Width="22" Height="22" VerticalAlignment="Center">
+                            <Grid Grid.Column="0" Width="22" Height="22" VerticalAlignment="Center">
                                 <Border Width="22" Height="22" CornerRadius="6" Background="{Binding AvatarBrush}" ClipToBounds="True">
                                     <Panel>
                                         <Image IsVisible="{Binding HasAvatarImage}" Source="{Binding AvatarImage}"
@@ -45,7 +37,7 @@
                             </Grid>
 
                             <!-- Bot name + optional Paused badge -->
-                            <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="5" VerticalAlignment="Center">
+                            <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="5" VerticalAlignment="Center">
                                 <TextBlock Classes="body" FontWeight="SemiBold" Text="{Binding Name}"
                                            TextTrimming="CharacterEllipsis" VerticalAlignment="Center" />
                                 <Border IsVisible="{Binding IsPaused}" Padding="4,0" CornerRadius="4"
@@ -55,18 +47,21 @@
                             </StackPanel>
 
                             <!-- Collapsed attention count or working spinner -->
-                            <Border Grid.Column="3" IsVisible="{Binding ShowCollapsedNeeds}"
+                            <Border Grid.Column="2" IsVisible="{Binding ShowCollapsedNeeds}"
                                     MinWidth="16" Height="16" Padding="4,0" CornerRadius="8" VerticalAlignment="Center"
                                     Background="{arc:ArcDesignTokenResource Warning}">
                                 <TextBlock Text="{Binding NeedsBadgeText}" FontSize="10" FontWeight="Bold" Foreground="#1C1405"
                                            HorizontalAlignment="Center" VerticalAlignment="Center" />
                             </Border>
-                            <arc:ArcSpinner Grid.Column="4" Width="11" Height="11" VerticalAlignment="Center"
+                            <arc:ArcSpinner Grid.Column="3" Width="11" Height="11" VerticalAlignment="Center"
                                             IsVisible="{Binding ShowCollapsedWorking}"
                                             Foreground="{arc:ArcDesignTokenResource Accent}" />
-                            <Ellipse Grid.Column="5" Width="7" Height="7" VerticalAlignment="Center"
+                            <Ellipse Grid.Column="4" Width="7" Height="7" VerticalAlignment="Center"
                                      IsVisible="{Binding ShowUnreadDot}"
                                      Fill="{arc:ArcDesignTokenResource Accent}" />
+                            <lucide:LucideIcon Grid.Column="5" Classes="disclosure-chevron" Classes.expanded="{Binding IsExpanded}"
+                                               Kind="ChevronDown" Size="12" VerticalAlignment="Center"
+                                               Foreground="{arc:ArcDesignTokenResource TextMuted}" />
                         </Grid>
                     </Button>
 
@@ -301,17 +296,9 @@
                                                 Command="{Binding ToggleCommand}"
                                                 DataContextChanged="OnGroupRowDataContextChanged"
                                                 AutomationProperties.Name="{Binding Name}">
-                                            <Grid ColumnDefinitions="Auto,Auto,*,Auto,Auto,Auto" ColumnSpacing="6" Margin="0,0,2,0">
-                                                <!-- Expand/collapse chevron -->
-                                                <Panel Width="12" VerticalAlignment="Center">
-                                                    <lucide:LucideIcon Kind="ChevronDown" Size="12" IsVisible="{Binding IsExpanded}"
-                                                                       Foreground="{arc:ArcDesignTokenResource TextMuted}" />
-                                                    <lucide:LucideIcon Kind="ChevronRight" Size="12" IsVisible="{Binding !IsExpanded}"
-                                                                       Foreground="{arc:ArcDesignTokenResource TextMuted}" />
-                                                </Panel>
-
+                                            <Grid ColumnDefinitions="Auto,*,Auto,Auto,Auto,Auto" ColumnSpacing="6" Margin="0,0,2,0">
                                                 <!-- 2x2 Member avatar cluster (up to 4 members) -->
-                                                <Border Grid.Column="1" Width="24" Height="24" CornerRadius="6"
+                                                <Border Grid.Column="0" Width="24" Height="24" CornerRadius="6"
                                                         Background="{arc:ArcDesignTokenResource Surface}"
                                                         BorderBrush="{arc:ArcDesignTokenResource BorderSubtle}"
                                                         BorderThickness="1" Padding="1" ClipToBounds="True" VerticalAlignment="Center">
@@ -352,7 +339,7 @@
                                                 </Border>
 
                                                 <!-- Group name + latest preview / member count -->
-                                                <StackPanel Grid.Column="2" Spacing="1" VerticalAlignment="Center">
+                                                <StackPanel Grid.Column="1" Spacing="1" VerticalAlignment="Center">
                                                     <TextBlock Classes="body" FontWeight="SemiBold" Text="{Binding Name}"
                                                                TextTrimming="CharacterEllipsis" />
                                                     <TextBlock Classes="hint" FontSize="10.5" Text="{Binding PreviewText}"
@@ -360,18 +347,21 @@
                                                 </StackPanel>
 
                                                 <!-- Pending approval badge / working spinner / unread dot -->
-                                                <Border Grid.Column="3" IsVisible="{Binding ShowPendingBadge}"
+                                                <Border Grid.Column="2" IsVisible="{Binding ShowPendingBadge}"
                                                         MinWidth="16" Height="16" Padding="4,0" CornerRadius="8" VerticalAlignment="Center"
                                                         Background="{arc:ArcDesignTokenResource Warning}">
                                                     <TextBlock Text="{Binding PendingBadgeText}" FontSize="10" FontWeight="Bold" Foreground="#1C1405"
                                                                HorizontalAlignment="Center" VerticalAlignment="Center" />
                                                 </Border>
-                                                <arc:ArcSpinner Grid.Column="4" Width="11" Height="11" VerticalAlignment="Center"
+                                                <arc:ArcSpinner Grid.Column="3" Width="11" Height="11" VerticalAlignment="Center"
                                                                 IsVisible="{Binding ShowWorkingSpinner}"
                                                                 Foreground="{arc:ArcDesignTokenResource Accent}" />
-                                                <Ellipse Grid.Column="5" Width="7" Height="7" VerticalAlignment="Center"
+                                                <Ellipse Grid.Column="4" Width="7" Height="7" VerticalAlignment="Center"
                                                          IsVisible="{Binding ShowUnreadDot}"
                                                          Fill="{arc:ArcDesignTokenResource Accent}" />
+                                                <lucide:LucideIcon Grid.Column="5" Classes="disclosure-chevron" Classes.expanded="{Binding IsExpanded}"
+                                                                   Kind="ChevronDown" Size="12" VerticalAlignment="Center"
+                                                                   Foreground="{arc:ArcDesignTokenResource TextMuted}" />
                                             </Grid>
                                         </Button>
 
@@ -455,20 +445,17 @@
                                 <Button Classes="row" IsVisible="{Binding ShowHeader}"
                                         Padding="6,4" Command="{Binding ToggleCommand}"
                                         AutomationProperties.Name="{Binding Header}">
-                                    <Grid ColumnDefinitions="Auto,Auto,*,Auto" ColumnSpacing="6">
-                                        <Panel Width="12" VerticalAlignment="Center">
-                                            <lucide:LucideIcon Kind="ChevronDown" Size="12" IsVisible="{Binding IsExpanded}"
-                                                               Foreground="{arc:ArcDesignTokenResource TextMuted}" />
-                                            <lucide:LucideIcon Kind="ChevronRight" Size="12" IsVisible="{Binding !IsExpanded}"
-                                                               Foreground="{arc:ArcDesignTokenResource TextMuted}" />
-                                        </Panel>
-                                        <lucide:LucideIcon Grid.Column="1" Kind="Folder" Size="13"
+                                    <Grid ColumnDefinitions="Auto,*,Auto,Auto" ColumnSpacing="6">
+                                        <lucide:LucideIcon Grid.Column="0" Kind="Folder" Size="13"
                                                            Foreground="{arc:ArcDesignTokenResource TextMuted}"
                                                            VerticalAlignment="Center" />
-                                        <TextBlock Grid.Column="2" Classes="caption" Text="{Binding Header}"
+                                        <TextBlock Grid.Column="1" Classes="caption" Text="{Binding Header}"
                                                    VerticalAlignment="Center" TextTrimming="CharacterEllipsis" />
-                                        <TextBlock Grid.Column="3" Classes="hint" Text="{Binding CountText}"
+                                        <TextBlock Grid.Column="2" Classes="hint" Text="{Binding CountText}"
                                                    VerticalAlignment="Center" />
+                                        <lucide:LucideIcon Grid.Column="3" Classes="disclosure-chevron" Classes.expanded="{Binding IsExpanded}"
+                                                           Kind="ChevronDown" Size="12" VerticalAlignment="Center"
+                                                           Foreground="{arc:ArcDesignTokenResource TextMuted}" />
                                     </Grid>
                                 </Button>
 

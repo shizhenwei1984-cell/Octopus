@@ -48,18 +48,6 @@
         <Style Selector="Grid.agentHeader.disabled">
             <Setter Property="Opacity" Value="0.52" />
         </Style>
-        <Style Selector="lucide|LucideIcon.rowChevron">
-            <Setter Property="RenderTransform" Value="rotate(0deg)" />
-            <Setter Property="RenderTransformOrigin" Value="50%,50%" />
-            <Setter Property="Transitions">
-                <Transitions>
-                    <TransformOperationsTransition Property="RenderTransform" Duration="0:0:0.18" Easing="CubicEaseOut" />
-                </Transitions>
-            </Setter>
-        </Style>
-        <Style Selector="lucide|LucideIcon.rowChevron.expanded">
-            <Setter Property="RenderTransform" Value="rotate(90deg)" />
-        </Style>
         <Style Selector="arc|Button.defaultStar">
             <Setter Property="Foreground" Value="{arc:ArcDesignTokenResource TextMuted}" />
         </Style>
@@ -237,7 +225,7 @@
                                     Command="{Binding ToggleExpandedCommand}"
                                     AutomationProperties.Name="{l:AppLangResource SettingsToggleDetails}"
                                     arc:Tooltip.Tip="{l:AppLangResource SettingsToggleDetails}">
-                            <lucide:LucideIcon Classes="rowChevron" Classes.expanded="{Binding IsExpanded}" Kind="ChevronRight" Size="14" />
+                            <lucide:LucideIcon Classes="disclosure-chevron" Classes.expanded="{Binding IsExpanded}" Kind="ChevronDown" Size="14" />
                         </arc:Button>
                     </StackPanel>
                 </StackPanel>

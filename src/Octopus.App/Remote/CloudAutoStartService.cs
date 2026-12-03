@@ -1,5 +1,9 @@
+using Octopus.App.Common;
+using Octopus.App.Services;
+using Octopus.Core.Projects;
 using Octopus.Remote.Client;
 using Octopus.Remote.Relay;
+using Octopus.Remote.Security;
 using Octopus.Storage;
 
 namespace Octopus.App.Remote;
@@ -24,12 +28,14 @@ public sealed class CloudAutoStartService : IDisposable
     private readonly CloudAutoStartOptions _options;
     private readonly RemoteClientRuntime? _remoteClient;
     private readonly RemoteProjects? _remoteProjects;
+    private readonly IProjectService? _projects;
     private readonly SemaphoreSlim _gate = new(1, 1);
     private readonly CancellationTokenSource _stop = new();
     private CancellationTokenSource? _pollCts;
     private (string Url, string AccountId)? _startedFor;
     private CloudMachineInfo? _machine;
     private CloudWakeProgress? _wakeProgress;
+    private DateTimeOffset _lastRefreshedAt;
     private bool _cloudEnabled;
     private bool _started;
     private bool _disposed;
@@ -39,13 +45,15 @@ public sealed class CloudAutoStartService : IDisposable
         RelayAccess relay,
         CloudAutoStartOptions? options = null,
         RemoteClientRuntime? remoteClient = null,
-        RemoteProjects? remoteProjects = null)
+        RemoteProjects? remoteProjects = null,
+        IProjectService? projects = null)
     {
         _settings = settings;
         _relay = relay;
         _options = options ?? new CloudAutoStartOptions();
         _remoteClient = remoteClient;
         _remoteProjects = remoteProjects;
+        _projects = projects;
         _remoteProjects?.IsCloudHostCheck = IsCloudHost;
         if (_remoteClient is not null)
         {
@@ -104,7 +112,9 @@ public sealed class CloudAutoStartService : IDisposable
             }
 
             var machine = list.Machines.FirstOrDefault();
+            _lastRefreshedAt = DateTimeOffset.UtcNow;
             UpdateSnapshot(enabled: true, machine: machine);
+            ReconcileStaleCloudPeers(list.Machines);
             EnsureBackgroundPollingIfTransitioning(machine);
             if (machine is { State: "running", DeviceId.Length: > 0 })
             {
@@ -116,6 +126,15 @@ public sealed class CloudAutoStartService : IDisposable
         {
             return _machine;
         }
+    }
+
+    /// <summary>Refreshes cloud machine state in the background when the cached snapshot is older than <paramref name="minInterval"/>.</summary>
+    public void RefreshIfStale(TimeSpan minInterval)
+    {
+        if (_disposed || _relay.Account is null) return;
+        if (_lastRefreshedAt != default && DateTimeOffset.UtcNow - _lastRefreshedAt < minInterval) return;
+        _lastRefreshedAt = DateTimeOffset.UtcNow;
+        _ = Task.Run(() => RefreshAsync(_stop.Token));
     }
 
     /// <summary>
@@ -157,7 +176,9 @@ public sealed class CloudAutoStartService : IDisposable
                 // Respect the user's AutoStartCloud=false preference: still surface the cloud machine in UI,
                 // and auto-connect if it is already running, without provisioning or waking automatically.
                 var current = list.Machines.FirstOrDefault();
+                _lastRefreshedAt = DateTimeOffset.UtcNow;
                 UpdateSnapshot(enabled: true, machine: current);
+                ReconcileStaleCloudPeers(list.Machines);
                 EnsureBackgroundPollingIfTransitioning(current);
                 if (current is { State: "running", DeviceId.Length: > 0 })
                 {
@@ -168,7 +189,9 @@ public sealed class CloudAutoStartService : IDisposable
 
             if (list.Machines.Count == 0)
             {
+                ReconcileStaleCloudPeers(list.Machines);
                 var created = await CallRelayAsync(ep => RelayCloudClient.CreateMachineAsync(ep, cancellationToken: cancellationToken), cancellationToken).ConfigureAwait(false);
+                _lastRefreshedAt = DateTimeOffset.UtcNow;
                 UpdateSnapshot(enabled: true, machine: created);
                 EnsureBackgroundPollingIfTransitioning(created);
                 _startedFor = key;
@@ -176,7 +199,9 @@ public sealed class CloudAutoStartService : IDisposable
             }
 
             var machine = list.Machines[0];
+            _lastRefreshedAt = DateTimeOffset.UtcNow;
             UpdateSnapshot(enabled: true, machine: machine);
+            ReconcileStaleCloudPeers(list.Machines);
             if (string.Equals(machine.State, "hibernated", StringComparison.OrdinalIgnoreCase))
             {
                 var waking = await CallRelayAsync(ep => RelayCloudClient.StartMachineAsync(ep, machine.Id, cancellationToken), cancellationToken).ConfigureAwait(false);
@@ -363,13 +388,70 @@ public sealed class CloudAutoStartService : IDisposable
         }
     }
 
+    /// <summary>
+    /// Removes a retired Cloud host (after reset or deletion) from the local paired-hosts store and deletes its
+    /// orphaned remote project references so it no longer lingers as an offline device in the sidebar switcher.
+    /// </summary>
+    public async Task CleanupRetiredCloudHostAsync(string? hostId, string? fallbackDeviceKey = null)
+    {
+        if (string.IsNullOrWhiteSpace(hostId)) return;
+        var id = hostId.Trim();
+        if (_remoteClient is not null)
+        {
+            try
+            {
+                await _remoteClient.RemoveHostAsync(id).ConfigureAwait(false);
+            }
+            catch (ObjectDisposedException)
+            {
+            }
+        }
+        if (_projects is not null)
+        {
+            UiContext.Run(() => _projects.RemoveRemoteHostProjects(id, fallbackDeviceKey));
+        }
+    }
+
+    private void ReconcileStaleCloudPeers(IReadOnlyList<CloudMachineInfo> activeMachines)
+    {
+        if (_disposed || _remoteClient is null) return;
+        var activeDeviceIds = activeMachines
+            .Where(m => !string.IsNullOrWhiteSpace(m.DeviceId))
+            .Select(m => m.DeviceId!)
+            .ToHashSet(StringComparer.Ordinal);
+        var fallbackDeviceKey = activeDeviceIds.FirstOrDefault() is { Length: > 0 } currentId
+            ? DeviceKeys.Remote(currentId)
+            : DeviceKeys.Local;
+
+        // Cloud hosts are the only client-side peers recorded with PairedVia.Account. Any such peer that no longer
+        // matches an active Cloud machine belongs to a reset or deleted container and can never connect again.
+        var staleIds = _remoteClient.Hosts.Peers
+            .Where(peer => string.Equals(peer.Via, PairedVia.Account, StringComparison.Ordinal) && !activeDeviceIds.Contains(peer.Id))
+            .Select(peer => peer.Id)
+            .ToList();
+        foreach (var staleId in staleIds)
+        {
+            _ = CleanupRetiredCloudHostAsync(staleId, fallbackDeviceKey);
+        }
+    }
+
     private void UpdateSnapshot(bool enabled, CloudMachineInfo? machine)
     {
+        var previousDeviceId = _machine?.DeviceId;
         _cloudEnabled = enabled;
         _machine = machine;
         if (machine is null || string.Equals(machine.State, "running", StringComparison.OrdinalIgnoreCase))
         {
             _wakeProgress = null;
+        }
+        if (enabled
+            && !string.IsNullOrWhiteSpace(previousDeviceId)
+            && !string.Equals(previousDeviceId, machine?.DeviceId, StringComparison.Ordinal))
+        {
+            var fallback = !string.IsNullOrWhiteSpace(machine?.DeviceId)
+                ? DeviceKeys.Remote(machine!.DeviceId!)
+                : DeviceKeys.Local;
+            _ = CleanupRetiredCloudHostAsync(previousDeviceId, fallback);
         }
         Changed?.Invoke();
     }

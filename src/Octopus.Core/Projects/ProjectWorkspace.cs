@@ -56,11 +56,47 @@ public sealed class ProjectWorkspace
     public string? InitialHead { get; set; }
     /// <summary>Last observed activity in this workspace (null falls back to <see cref="CreatedAt"/>).</summary>
     public DateTimeOffset? LastActivityAt { get; set; }
+    /// <summary>
+    /// Non-null when this workspace's git worktree lives on another computer running Octopus
+    /// (design/27-跨设备分支工作区与设备智能体.md): <see cref="Path"/> is then a folder on that computer, shown only, and
+    /// every terminal and agent of the workspace runs there. Null: a worktree of this computer.
+    /// </summary>
+    public WorkspaceDeviceBinding? Device { get; set; }
     /// <summary>Dedicated sandbox binding when the project runs with per-worktree sandboxes (design/22-沙盒与Worktree隔离执行环境.md §3.1).</summary>
     public Sandboxes.WorkspaceSandboxBinding? Sandbox { get; set; }
     public DateTimeOffset CreatedAt { get; set; } = DateTimeOffset.UtcNow;
 
     public string DisplayName => !string.IsNullOrWhiteSpace(Branch) ? Branch : Name;
+}
+
+/// <summary>Where a <see cref="ProjectWorkspace"/> of a local project lives when it is on another computer.</summary>
+public sealed class WorkspaceDeviceBinding
+{
+    /// <summary>The device id of the paired Octopus host (as in <see cref="Project.RemoteHost"/>).</summary>
+    public string HostId { get; set; } = "";
+    /// <summary>The host's name when the workspace was made; shown while the host is offline.</summary>
+    public string HostName { get; set; } = "";
+    /// <summary>The id, on the host, of the project whose repository holds the worktree.</summary>
+    public string RemoteProjectId { get; set; } = "";
+    /// <summary>The id of the workspace on the host.</summary>
+    public string RemoteWorkspaceId { get; set; } = "";
+    /// <summary>The host no longer has the workspace; the record waits for the person to remove it.</summary>
+    public bool Missing { get; set; }
+}
+
+/// <summary>
+/// The project of another computer that holds the same repository as a local project: found once (by origin, chosen,
+/// cloned or seeded from here) and reused for every branch workspace made there.
+/// </summary>
+public sealed class DeviceRepoBinding
+{
+    public string HostId { get; set; } = "";
+    public string RemoteProjectId { get; set; } = "";
+    /// <summary>The repository folder on the host, as the host reported it.</summary>
+    public string RemotePath { get; set; } = "";
+    /// <summary>How it was found: <c>origin</c>, <c>manual</c>, <c>cloned</c> or <c>seeded</c>.</summary>
+    public string MatchedBy { get; set; } = "";
+    public DateTimeOffset BoundAt { get; set; } = DateTimeOffset.UtcNow;
 }
 
 /// <summary>

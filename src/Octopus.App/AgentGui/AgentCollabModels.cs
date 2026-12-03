@@ -2,10 +2,11 @@ using System.Collections.ObjectModel;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 using Octopus.App.Collab;
+using Octopus.App.Localization;
 
 namespace Octopus.App.AgentGui;
 
-/// <summary>One compact capsule in Scheme C's docked top collaboration topology ribbon.</summary>
+/// <summary>One compact collaboration node (parent breadcrumb, delegated child, or peer negotiation thread).</summary>
 public sealed partial class CollabRibbonNodeViewModel : ObservableObject
 {
     private readonly Action _activate;
@@ -37,11 +38,14 @@ public sealed partial class CollabRibbonNodeViewModel : ObservableObject
     public string Kind { get; }
     public string AgentId { get; }
     [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(BackToParentTooltip))]
     public partial string Label { get; set; } = "";
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(IsWorking))]
     [NotifyPropertyChangedFor(nameof(IsWaiting))]
     [NotifyPropertyChangedFor(nameof(IsDone))]
+    [NotifyPropertyChangedFor(nameof(IsIdle))]
+    [NotifyPropertyChangedFor(nameof(StatusLabel))]
     public partial string Status { get; set; } = "";
     public string? Meta { get; }
     public bool IsCurrent { get; }
@@ -58,6 +62,15 @@ public sealed partial class CollabRibbonNodeViewModel : ObservableObject
     public bool IsWorking => Status == "working";
     public bool IsWaiting => Status == "waiting_approval";
     public bool IsDone => Status == "done";
+    public bool IsIdle => !IsWorking && !IsWaiting && !IsDone;
+    public string StatusLabel => Status switch
+    {
+        "working" => AppLangResources.Get(AppLangResourceKind.CollabStatusWorking),
+        "waiting_approval" => AppLangResources.Get(AppLangResourceKind.CollabStatusWaiting),
+        "done" => AppLangResources.Get(AppLangResourceKind.CollabStatusDone),
+        _ => AppLangResources.Get(AppLangResourceKind.CollabStatusIdle),
+    };
+    public string BackToParentTooltip => AppLangResources.Format(AppLangResourceKind.CollabBackToParentTip, Label);
     public bool HasMeta => !string.IsNullOrWhiteSpace(Meta);
     public string PrefixGlyph => Kind switch
     {

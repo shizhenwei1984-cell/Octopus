@@ -46,4 +46,50 @@ public sealed class CollabSettings
     /// computer). The remote agent runs on that host with that host's permissions; its permission requests surface here.
     /// </summary>
     public bool AllowRemoteHosts { get; set; } = true;
+
+    /// <summary>
+    /// Per paired device (key: its device id): whether the device and its agents are offered in <c>@</c> mentions and
+    /// accept delegations that make a branch workspace there (design/27-跨设备分支工作区与设备智能体.md §7.1).
+    /// A device not listed is off.
+    /// </summary>
+    public Dictionary<string, CollabDeviceOptions> Devices { get; set; } = [];
+
+    /// <summary>True when the device was switched on for <c>@</c> mentions and device delegation.</summary>
+    public bool IsDeviceMentionable(string? hostId) =>
+        !string.IsNullOrWhiteSpace(hostId) && Devices?.TryGetValue(hostId, out var options) == true && options.Mentionable;
+}
+
+/// <summary>What this computer lets its agents do with one paired device.</summary>
+public sealed class CollabDeviceOptions
+{
+    /// <summary>The device and its agents appear in <c>@</c> mentions; delegating to them makes a branch workspace there.</summary>
+    public bool Mentionable { get; set; }
+}
+
+/// <summary>
+/// Kinds of composer mentions that address collaborators rather than attach files: a session, an agent of this
+/// computer, or an agent of another computer (<c>device-agent</c>, target <c>&lt;hostId&gt;/&lt;agentId&gt;</c>; design/27 §7.2).
+/// </summary>
+public static class CollabMentionKinds
+{
+    public const string Session = "session";
+    public const string Agent = "agent";
+    public const string DeviceAgent = "device-agent";
+
+    public static bool IsCollab(string? kind) => kind is Session or Agent or DeviceAgent;
+
+    /// <summary>An agent to start: of this computer or of another one.</summary>
+    public static bool IsAgentLike(string? kind) => kind is Agent or DeviceAgent;
+
+    public static string DeviceAgentTarget(string hostId, string agentId) => hostId + "/" + agentId;
+
+    public static bool TryParseDeviceAgent(string? target, out string hostId, out string agentId)
+    {
+        hostId = agentId = "";
+        var slash = target?.LastIndexOf('/') ?? -1;
+        if (slash <= 0 || slash == target!.Length - 1) return false;
+        hostId = target[..slash];
+        agentId = target[(slash + 1)..];
+        return true;
+    }
 }

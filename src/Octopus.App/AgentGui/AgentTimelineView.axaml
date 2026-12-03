@@ -61,6 +61,13 @@
         <Style Selector="Button.workHeader:pointerover > Grid > TextBlock.workCounts">
             <Setter Property="Foreground" Value="{arc:ArcDesignTokenResource TextSecondary}" />
         </Style>
+        <Style Selector="Button.workHeader > Grid > lucide|LucideIcon.disclosure-chevron">
+            <Setter Property="Opacity" Value="0.65" />
+        </Style>
+        <Style Selector="Button.workHeader:pointerover > Grid > lucide|LucideIcon.disclosure-chevron">
+            <Setter Property="Foreground" Value="{arc:ArcDesignTokenResource TextSecondary}" />
+            <Setter Property="Opacity" Value="1" />
+        </Style>
 
         <Style Selector="Button.workStep">
             <Setter Property="Background" Value="Transparent" />
@@ -171,20 +178,6 @@
         </Style>
         <Style Selector="StackPanel.userTurn:pointerover > StackPanel.turnActions, StackPanel.userTurn:focus-within > StackPanel.turnActions">
             <Setter Property="Opacity" Value="0.88" />
-        </Style>
-
-        <!-- Smooth rotating chevron -->
-        <Style Selector="lucide|LucideIcon.chevron">
-            <Setter Property="RenderTransform" Value="rotate(0deg)" />
-            <Setter Property="RenderTransformOrigin" Value="50%,50%" />
-            <Setter Property="Transitions">
-                <Transitions>
-                    <TransformOperationsTransition Property="RenderTransform" Duration="0:0:0.18" Easing="CubicEaseOut" />
-                </Transitions>
-            </Setter>
-        </Style>
-        <Style Selector="lucide|LucideIcon.chevron.open">
-            <Setter Property="RenderTransform" Value="rotate(90deg)" />
         </Style>
 
         <!-- Permission card smooth resolve exit -->
@@ -826,23 +819,15 @@
                 <Button Classes="workHeader"
                         Command="{Binding ToggleExpandedCommand}"
                         IsHitTestVisible="{Binding CanExpand}">
-                    <Grid ColumnDefinitions="Auto,Auto,*,Auto,Auto,Auto" ColumnSpacing="6">
-                        <lucide:LucideIcon Grid.Column="0"
-                                           Classes="chevron"
-                                           Classes.open="{Binding IsExpanded}"
-                                           Kind="ChevronRight"
-                                           Size="11"
-                                           IsVisible="{Binding CanExpand}"
-                                           Foreground="{arc:ArcDesignTokenResource TextMuted}"
-                                           VerticalAlignment="Center" />
-                        <TextBlock Grid.Column="1"
+                    <Grid ColumnDefinitions="Auto,*,Auto,Auto,Auto,Auto" ColumnSpacing="6">
+                        <TextBlock Grid.Column="0"
                                    Classes="workTitle"
                                    Text="{Binding HeaderTitle}"
                                    FontSize="12.5"
                                    FontWeight="Medium"
                                    Foreground="{arc:ArcDesignTokenResource TextSecondary}"
                                    VerticalAlignment="Center" />
-                        <TextBlock Grid.Column="2"
+                        <TextBlock Grid.Column="1"
                                    Classes="workCounts"
                                    IsVisible="{Binding HasHeaderCounts}"
                                    Text="{Binding HeaderCounts}"
@@ -851,21 +836,21 @@
                                    TextTrimming="CharacterEllipsis"
                                    Foreground="{arc:ArcDesignTokenResource TextMuted}"
                                    VerticalAlignment="Center" />
-                        <TextBlock Grid.Column="3"
+                        <TextBlock Grid.Column="2"
                                    IsVisible="{Binding HasFailures}"
                                    Text="{Binding HeaderFailedText}"
                                    FontSize="12"
                                    FontWeight="Medium"
                                    Foreground="#DC2626"
                                    VerticalAlignment="Center" />
-                        <TextBlock Grid.Column="4"
+                        <TextBlock Grid.Column="3"
                                    IsVisible="{Binding ShowWaitingBadge}"
                                    Text="{l:AppLangResource AgentGuiWorkWaiting}"
                                    FontSize="12"
                                    FontWeight="Medium"
                                    Foreground="{arc:ArcDesignTokenResource Warning}"
                                    VerticalAlignment="Center" />
-                        <TextBlock Grid.Column="5"
+                        <TextBlock Grid.Column="4"
                                    IsVisible="{Binding HasHeaderDuration}"
                                    Text="{Binding HeaderDurationText}"
                                    FontFamily="{arc:ArcDesignTokenResource MonoFontFamily}"
@@ -873,6 +858,14 @@
                                    Foreground="{arc:ArcDesignTokenResource TextMuted}"
                                    Opacity="0.78"
                                    VerticalAlignment="Center" />
+                        <lucide:LucideIcon Grid.Column="5"
+                                           Classes="disclosure-chevron"
+                                           Classes.expanded="{Binding IsExpanded}"
+                                           Kind="ChevronDown"
+                                           Size="11"
+                                           IsVisible="{Binding CanExpand}"
+                                           Foreground="{arc:ArcDesignTokenResource TextMuted}"
+                                           VerticalAlignment="Center" />
                     </Grid>
                 </Button>
 
@@ -883,7 +876,7 @@
                 <Border IsVisible="{Binding IsExpanded}"
                         BorderBrush="{arc:ArcDesignTokenResource BorderSubtle}"
                         BorderThickness="1.5,0,0,0"
-                        Margin="5,2,0,2"
+                        Margin="1,2,0,2"
                         Padding="12,1,0,1">
                     <ItemsControl ItemsSource="{Binding ExpandedSteps}">
                         <ItemsControl.ItemsPanel>
@@ -1118,40 +1111,35 @@
             <Button Classes="collapsedTurn"
                     Command="{Binding ExpandCommand}"
                     arc:Tooltip.Tip="{x:Static gui:AgentGuiLabels.ExpandTurnTip}">
-                <Grid ColumnDefinitions="Auto,Auto,*,Auto,Auto,Auto" ColumnSpacing="8">
-                    <lucide:LucideIcon Grid.Column="0"
-                                       Kind="ChevronRight"
-                                       Size="12"
-                                       Foreground="{arc:ArcDesignTokenResource TextMuted}"
-                                       VerticalAlignment="Center" />
-                    <TextBlock Grid.Column="1"
+                <Grid ColumnDefinitions="Auto,*,Auto,Auto,Auto,Auto" ColumnSpacing="8">
+                    <TextBlock Grid.Column="0"
                                Text="{Binding TurnNumberLabel}"
                                FontFamily="{arc:ArcDesignTokenResource MonoFontFamily}"
                                FontSize="11"
                                Foreground="{arc:ArcDesignTokenResource TextMuted}"
                                VerticalAlignment="Center" />
-                    <TextBlock Grid.Column="2"
+                    <TextBlock Grid.Column="1"
                                Text="{Binding PromptSnippet}"
                                FontSize="{arc:ArcDesignTokenResource TypeXS}"
                                Foreground="{arc:ArcDesignTokenResource TextSecondary}"
                                MaxLines="1"
                                TextTrimming="CharacterEllipsis"
                                VerticalAlignment="Center" />
-                    <TextBlock Grid.Column="3"
+                    <TextBlock Grid.Column="2"
                                IsVisible="{Binding HasToolCalls}"
                                Text="{Binding ToolCallBadgeText}"
                                FontFamily="{arc:ArcDesignTokenResource MonoFontFamily}"
                                FontSize="11"
                                Foreground="{arc:ArcDesignTokenResource TextMuted}"
                                VerticalAlignment="Center" />
-                    <TextBlock Grid.Column="4"
+                    <TextBlock Grid.Column="3"
                                IsVisible="{Binding HasDuration}"
                                Text="{Binding DurationText}"
                                FontFamily="{arc:ArcDesignTokenResource MonoFontFamily}"
                                FontSize="11"
                                Foreground="{arc:ArcDesignTokenResource TextMuted}"
                                VerticalAlignment="Center" />
-                    <Panel Grid.Column="5" VerticalAlignment="Center">
+                    <Panel Grid.Column="4" VerticalAlignment="Center">
                         <TextBlock IsVisible="{Binding IsSuccessStatus}"
                                    Text="{Binding StatusLabel}"
                                    FontSize="11"
@@ -1169,6 +1157,11 @@
                                    FontSize="11"
                                    Foreground="#DC2626" />
                     </Panel>
+                    <lucide:LucideIcon Grid.Column="5"
+                                       Kind="ChevronDown"
+                                       Size="12"
+                                       Foreground="{arc:ArcDesignTokenResource TextMuted}"
+                                       VerticalAlignment="Center" />
                 </Grid>
             </Button>
         </DataTemplate>

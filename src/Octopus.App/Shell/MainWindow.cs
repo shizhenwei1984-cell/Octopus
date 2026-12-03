@@ -118,15 +118,32 @@ public class MainWindow : ArcWindow
         ApplyWindowGlass();
     }
 
+    private bool _hasAppliedCustomChrome;
+
     private void OnThemeEffectsChanged(object? sender, EventArgs e) => ApplyWindowGlass();
 
     private void ApplyWindowGlass()
     {
         if (_updatingGlass) return;
+        var glass = PluginThemes.CurrentGlass;
+        var chrome = PluginThemes.CurrentChrome;
+        var effects = PluginThemes.CurrentEffects;
+        // Fast path: when no plugin glass/chrome/effects theme is active and we are already in clean default state,
+        // skip ObjC P/Invokes, NSWindow updates, resource walks, and global ActiveEffectsChanged broadcasts on every Alt-Tab / Cmd-Tab.
+        if (glass is null && chrome is null && effects is null && !_hasAppliedCustomChrome && _pushedGlassRuntime is not null)
+        {
+            var isActive = IsActive;
+            if (_pushedGlassRuntime.Value.Active != isActive)
+            {
+                _pushedGlassRuntime = (_pushedGlassRuntime.Value.Native, isActive, _pushedGlassRuntime.Value.ReduceTransparency, _pushedGlassRuntime.Value.ReduceMotion);
+                PluginThemes.UpdateWindowGlassRuntime(false, isActive, _pushedGlassRuntime.Value.ReduceTransparency, _pushedGlassRuntime.Value.ReduceMotion);
+            }
+            return;
+        }
         _updatingGlass = true;
         try
         {
-            var glass = PluginThemes.CurrentGlass;
+            _hasAppliedCustomChrome = glass is not null || chrome is not null || effects is not null;
             var isDark = ArcTheme.Manager.IsDark;
             var a11y = _windowGlass.GetAccessibilityState();
             var wantsNativeBackdrop = glass is not null
@@ -156,7 +173,6 @@ public class MainWindow : ArcWindow
                 ClearValue(BackgroundProperty);
             }
 
-            var chrome = PluginThemes.CurrentChrome;
             var hasSpecularRim = glass?.SpecularRim is { Enabled: true, Intensity: > 0.001 };
             Classes.Set("glass-theme", glass is not null);
             Classes.Set("glass-dark", glass is not null && isDark);

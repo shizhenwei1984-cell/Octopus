@@ -184,15 +184,42 @@ public sealed class JsonSettingsStore(IAppPaths paths, ISecretStore? secrets = n
             return (new AppSettingsModel(), emptyKeys);
         }
 
+        var migratedLayout = false;
+        if (!model.Layout.StatusBarDefaultMigrated)
+        {
+            model.Layout.StatusBarDefaultMigrated = true;
+            if (model.Layout.ShowStatusBar
+                && (string.Equals(model.Layout.Preset, WorkbenchLayoutPresets.Classic, StringComparison.OrdinalIgnoreCase)
+                    || string.Equals(model.Layout.Preset, WorkbenchLayoutPresets.Codex, StringComparison.OrdinalIgnoreCase)
+                    || string.Equals(model.Layout.Preset, WorkbenchLayoutPresets.Focus, StringComparison.OrdinalIgnoreCase)))
+            {
+                model.Layout.ShowStatusBar = false;
+            }
+            migratedLayout = true;
+        }
+
         if (model.Agents.McpServers.Count == 0 && model.Agents.AcpMcpServers.Count == 0)
         {
+            if (migratedLayout)
+            {
+                try
+                {
+                    var migratedBytes = JsonSerializer.SerializeToUtf8Bytes(model, OctopusJsonContext.FileTypeInfo<AppSettingsModel>());
+                    AtomicFile.WriteAllBytes(_path, migratedBytes);
+                    LastError = null;
+                }
+                catch (Exception e) when (e is IOException or UnauthorizedAccessException or NotSupportedException)
+                {
+                    LastError = e;
+                }
+            }
             return (model, emptyKeys);
         }
 
         var diskServers = model.Agents.McpServers.Select(s => s.Clone()).ToList();
         var diskAcpServers = model.Agents.AcpMcpServers.Select(CloneAcpServer).ToList();
         var activeKeys = new HashSet<string>(StringComparer.Ordinal);
-        var migratedAny = false;
+        var migratedAny = migratedLayout;
 
         RunSecretStoreSync(async () =>
         {

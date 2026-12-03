@@ -27,7 +27,13 @@ internal sealed class PendingSandboxTerminalConnection : ITerminalConnection
     private readonly Project _project;
     private readonly ProjectWorkspace? _workspace;
     private readonly LaunchSpec _spec;
-    private readonly Channel<ReadOnlyMemory<byte>> _output = Channel.CreateUnbounded<ReadOnlyMemory<byte>>();
+    private readonly Channel<ReadOnlyMemory<byte>> _output = Channel.CreateBounded<ReadOnlyMemory<byte>>(
+        new BoundedChannelOptions(256)
+        {
+            SingleWriter = true,
+            SingleReader = true,
+            FullMode = BoundedChannelFullMode.Wait,
+        });
     private readonly TaskCompletionSource<TerminalExit> _exited = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private readonly CancellationTokenSource _cts = new();
     private readonly object _gate = new();

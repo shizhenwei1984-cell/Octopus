@@ -193,6 +193,72 @@ public sealed class RemoteLlmTunnelTests
         }
     }
 
+    [Fact]
+    public async Task Multiple_503_timeouts_and_persisted_grant_handler_restart_still_rebind_and_recover()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var upstream = new MockUpstreamServer();
+        upstream.Start();
+
+        var tempDir = Path.Combine(Path.GetTempPath(), "octo-llm-test-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(tempDir);
+        var grantStorePath = Path.Combine(tempDir, "llm-grants.tsv");
+        try
+        {
+            var resolver = new StubUpstreamResolver(
+                new ResolvedTunnelUpstream("anthropic", upstream.BaseUrl, RealApiKey, AuthEnvPreference: "ANTHROPIC_API_KEY"));
+            await using var remoteProxy = new RemoteLlmLoopbackProxy { ReconnectWaitTimeout = TimeSpan.FromMilliseconds(150) };
+
+            using var controllerId = DeviceIdentity.Create();
+            using var hostId = DeviceIdentity.Create();
+
+            string loopbackBase;
+            using (var handler1 = new RemoteLlmProxyHandler(resolver, grantStorePath: grantStorePath))
+            {
+                var (client1, hostConn1) = await ConnectPairAsync(controllerId, hostId, remoteProxy, handler1, ct);
+                var grantToken = handler1.IssueGrant(hostId.Id, "prov-1");
+                loopbackBase = remoteProxy.RegisterGrant(grantToken, controllerId.Id, hostConn1.Connection);
+
+                using var cliHttp1 = new HttpClient();
+                var largePayload = new string('B', 64 * 1024);
+                using var resp1 = await cliHttp1.PostAsync($"{loopbackBase}/v1/messages", new StringContent(largePayload, Encoding.UTF8, "application/json"), ct);
+                Assert.Equal(HttpStatusCode.OK, resp1.StatusCode);
+
+                await client1.DisposeAsync();
+                await hostConn1.DisposeAsync();
+            }
+
+            using var cliHttp = new HttpClient();
+            for (var i = 0; i < 2; i++)
+            {
+                using var respOffline = await cliHttp.PostAsync($"{loopbackBase}/v1/messages", new StringContent("{}", Encoding.UTF8, "application/json"), ct);
+                Assert.Equal(HttpStatusCode.ServiceUnavailable, respOffline.StatusCode);
+                var err = await respOffline.Content.ReadAsStringAsync(ct);
+                Assert.Contains("controller_offline", err);
+            }
+
+            // Simulate controller app restart: new RemoteLlmProxyHandler loads persisted grantStorePath and rebinds on Attach.
+            using var handler2 = new RemoteLlmProxyHandler(resolver, grantStorePath: grantStorePath);
+            var (client2, hostConn2) = await ConnectPairAsync(controllerId, hostId, remoteProxy, handler2, ct);
+            await using var clientDispose2 = client2;
+            await using var hostDispose2 = hostConn2;
+
+            var recoveredStatus = HttpStatusCode.ServiceUnavailable;
+            for (var i = 0; i < 15; i++)
+            {
+                using var resp2 = await cliHttp.PostAsync($"{loopbackBase}/v1/messages", new StringContent(new string('C', 64 * 1024), Encoding.UTF8, "application/json"), ct);
+                recoveredStatus = resp2.StatusCode;
+                if (recoveredStatus == HttpStatusCode.OK) break;
+                await Task.Delay(50, ct);
+            }
+            Assert.Equal(HttpStatusCode.OK, recoveredStatus);
+        }
+        finally
+        {
+            try { Directory.Delete(tempDir, recursive: true); } catch { }
+        }
+    }
+
     private static async Task<(RemoteHostClient Client, HostConnection Host)> ConnectPairAsync(
         DeviceIdentity controllerId,
         DeviceIdentity hostId,

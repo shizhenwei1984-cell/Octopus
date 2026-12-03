@@ -84,8 +84,19 @@ public class ShellLayoutFixesTests
             var nonDockChrome = workspace.FindControl<Border>("NonDockTopChrome")!;
             var statusBar = window.GetVisualDescendants().OfType<Border>().First(b => b.Name == "StatusBar");
 
-            // Status bar is present at 24px height.
+            // Status bar is hidden by default (minimal composer footer caption replaces it); when enabled it spans full width at 24px height.
+            Assert.False(statusBar.IsVisible);
+            var layout = AppHost.Get<WorkbenchLayoutService>();
+            layout.SetShowStatusBar(true);
+            Frames.Pump();
+            window.UpdateLayout();
+            Assert.True(statusBar.IsVisible);
             Assert.Equal(24, statusBar.Bounds.Height, 0.5);
+            Assert.Equal(window.Bounds.Width, statusBar.Bounds.Width, 1.0);
+            layout.SetShowStatusBar(false);
+            Frames.Pump();
+            window.UpdateLayout();
+            Assert.False(statusBar.IsVisible);
 
             // While sidebar is expanded, CollapsedLead is truly hidden (not just zero opacity).
             Assert.False(lead.IsVisible);

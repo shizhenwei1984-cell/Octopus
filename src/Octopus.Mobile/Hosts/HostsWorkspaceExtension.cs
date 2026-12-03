@@ -83,26 +83,43 @@ public sealed partial class InboxApprovalCardViewModel : ObservableObject
 public sealed partial class WorkspaceQuickChipViewModel : ObservableObject
 {
     private readonly Action _open;
+    private string? _colorHex;
 
-    public WorkspaceQuickChipViewModel(string label, string? colorHex, int activeCount, bool isGroup, Action open)
+    public WorkspaceQuickChipViewModel(string key, string label, string? colorHex, int activeCount, bool isGroup, Action open)
     {
+        Key = key;
+        IsGroup = isGroup;
+        _open = open;
         Label = label;
+        _colorHex = colorHex;
         HasColorDot = !string.IsNullOrWhiteSpace(colorHex);
         DotBrush = HasColorDot ? new SolidColorBrush(ProjectGroup2x2View.ParseGroupColor(colorHex)) : Brushes.Transparent;
         ActiveCount = activeCount;
-        HasActiveCount = activeCount > 0;
-        CountText = activeCount > 0 ? activeCount.ToString() : "";
-        IsGroup = isGroup;
-        _open = open;
     }
 
-    public string Label { get; }
-    public bool HasColorDot { get; }
-    public IBrush DotBrush { get; }
-    public int ActiveCount { get; }
-    public bool HasActiveCount { get; }
-    public string CountText { get; }
+    public string Key { get; }
+    [ObservableProperty] public partial string Label { get; private set; }
+    [ObservableProperty] public partial bool HasColorDot { get; private set; }
+    [ObservableProperty] public partial IBrush DotBrush { get; private set; }
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(HasActiveCount))]
+    [NotifyPropertyChangedFor(nameof(CountText))]
+    public partial int ActiveCount { get; private set; }
+    public bool HasActiveCount => ActiveCount > 0;
+    public string CountText => ActiveCount > 0 ? ActiveCount.ToString() : "";
     public bool IsGroup { get; }
+
+    public void Update(string label, string? colorHex, int activeCount)
+    {
+        Label = label;
+        if (!string.Equals(_colorHex, colorHex, StringComparison.Ordinal))
+        {
+            _colorHex = colorHex;
+            HasColorDot = !string.IsNullOrWhiteSpace(colorHex);
+            DotBrush = HasColorDot ? new SolidColorBrush(ProjectGroup2x2View.ParseGroupColor(colorHex)) : Brushes.Transparent;
+        }
+        ActiveCount = activeCount;
+    }
 
     [RelayCommand]
     private void Open() => _open();
@@ -112,18 +129,39 @@ public sealed partial class WorkspaceQuickChipViewModel : ObservableObject
 public sealed partial class DeviceSwitcherRowViewModel : ObservableObject
 {
     private readonly Action<RemoteHost> _select;
+    private string _lastName;
+    private string _lastSubtitle;
 
     public DeviceSwitcherRowViewModel(RemoteHost host, bool isSelected, Action<RemoteHost> select)
     {
         Host = host;
         IsSelected = isSelected;
         _select = select;
+        _lastName = Name;
+        _lastSubtitle = Subtitle;
     }
 
     public RemoteHost Host { get; }
     public string Name => Host.Name;
     public string Subtitle => $"{LinkName(Host.Link)} · {MobileLangResources.Format(MobileLangResourceKind.ProjectCount, Host.Projects.Count)}";
-    public bool IsSelected { get; }
+    [ObservableProperty] public partial bool IsSelected { get; private set; }
+
+    public void Update(bool isSelected)
+    {
+        IsSelected = isSelected;
+        var name = Name;
+        if (!string.Equals(_lastName, name, StringComparison.Ordinal))
+        {
+            _lastName = name;
+            OnPropertyChanged(nameof(Name));
+        }
+        var subtitle = Subtitle;
+        if (!string.Equals(_lastSubtitle, subtitle, StringComparison.Ordinal))
+        {
+            _lastSubtitle = subtitle;
+            OnPropertyChanged(nameof(Subtitle));
+        }
+    }
 
     [RelayCommand]
     private void Select() => _select(Host);

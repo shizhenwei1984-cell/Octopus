@@ -91,6 +91,8 @@ public sealed class PluginThemes : IDisposable
         s_isWindowActive = windowActive;
         s_reduceTransparency = reduceTransparency;
         s_reduceMotion = reduceMotion;
+        // Skip resource walks and global overlay invalidation when no plugin theme is active.
+        if (ActiveComposed is null) return;
         WorkbenchThemeResources.Apply(Application.Current, ActiveComposed);
         ActiveEffectsChanged?.Invoke(null, EventArgs.Empty);
     }

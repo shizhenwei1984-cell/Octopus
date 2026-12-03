@@ -723,7 +723,7 @@ public partial class ShellView : UserControl
         {
             return;
         }
-        _model.DeviceSwitcher.Rebuild();
+        _model.DeviceSwitcher.RefreshOnOpen();
         DevicePopover.Placement = e.Anchor.Name == "DeviceEchoButton" ? PopoverPlacement.Bottom : PopoverPlacement.Right;
         DevicePopover.Alignment = PopoverAlignment.Start;
         DeviceMenuSlot.Realize();
@@ -739,7 +739,7 @@ public partial class ShellView : UserControl
         {
             return;
         }
-        _model.DeviceSwitcher.Rebuild();
+        _model.DeviceSwitcher.RefreshOnOpen();
         DevicePopover.Placement = PopoverPlacement.Bottom;
         DevicePopover.Alignment = PopoverAlignment.Start;
         DeviceMenuSlot.Realize();

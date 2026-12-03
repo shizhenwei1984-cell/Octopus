@@ -592,19 +592,19 @@
                                         HorizontalAlignment="Stretch"
                                         HorizontalContentAlignment="Stretch"
                                         Command="{Binding ToggleAdvancedCommand}">
-                                <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="8">
-                                    <lucide:LucideIcon Kind="ChevronRight" Size="14"
-                                                       IsVisible="{Binding !IsAdvancedExpanded}"
-                                                       VerticalAlignment="Center" />
-                                    <lucide:LucideIcon Kind="ChevronDown" Size="14"
-                                                       IsVisible="{Binding IsAdvancedExpanded}"
-                                                       VerticalAlignment="Center" />
-                                    <TextBlock Grid.Column="1" Classes="name"
+                                <Grid ColumnDefinitions="*,Auto,Auto" ColumnSpacing="8">
+                                    <TextBlock Grid.Column="0" Classes="name"
                                                Text="{l:AppLangResource ProvidersWizardAdvancedHeading}"
                                                VerticalAlignment="Center" />
-                                    <arc:Badge Grid.Column="2" Size="Small" Tone="Neutral"
+                                    <arc:Badge Grid.Column="1" Size="Small" Tone="Neutral"
                                                Content="{Binding AdvancedSummaryText}"
                                                VerticalAlignment="Center" />
+                                    <lucide:LucideIcon Grid.Column="2"
+                                                       Classes="disclosure-chevron"
+                                                       Classes.expanded="{Binding IsAdvancedExpanded}"
+                                                       Kind="ChevronDown" Size="14"
+                                                       Foreground="{arc:ArcDesignTokenResource TextSecondary}"
+                                                       VerticalAlignment="Center" />
                                 </Grid>
                             </arc:Button>
 

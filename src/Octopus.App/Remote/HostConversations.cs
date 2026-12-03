@@ -64,7 +64,7 @@ internal sealed class HostConversations(ITabContentRegistry tabs)
         var model = ModelOf(project, item);
         // Only sessions and agents, and only tokens the text really contains: the rest of the prompt path trusts them.
         var tokens = (mentions ?? [])
-            .Where(m => m.Kind is "session" or "agent" && !string.IsNullOrWhiteSpace(m.TargetId)
+            .Where(m => Octopus.Core.Agents.CollabMentionKinds.IsCollab(m.Kind) && !string.IsNullOrWhiteSpace(m.TargetId)
                 && m.Text.StartsWith('@') && text.Contains(m.Text, StringComparison.Ordinal))
             .Select(m => new MentionToken(m.Kind, m.TargetId, m.Text, m.AgentId))
             .ToList();
@@ -971,7 +971,7 @@ internal sealed class HostConversations(ITabContentRegistry tabs)
                 Text = Tail(q.Text, AcpLimits.TextChars) ?? "",
                 Attachments = q.Attachments.Count > 0
                     ? [.. q.Attachments
-                        .Where(a => a.Kind is not ("session" or "agent"))
+                        .Where(a => !Octopus.Core.Agents.CollabMentionKinds.IsCollab(a.Kind))
                         .Select(a => string.IsNullOrWhiteSpace(a.DisplayName) ? Path.GetFileName(a.Path) : a.DisplayName)]
                     : null,
             })];

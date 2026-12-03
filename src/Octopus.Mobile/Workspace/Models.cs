@@ -279,6 +279,7 @@ public sealed partial class RemoteSession : ObservableObject
 /// <param name="WorkspaceId">Null for the project's default folder; otherwise the id of a branch workspace.</param>
 /// <param name="InjectTaskPrompt">When true and the target workspace has a linked task, prepend task context to the initial prompt.</param>
 /// <param name="LaunchAsGui">When true, request ACP GUI conversation launch; when false, request terminal launch; null lets the host decide.</param>
+/// <param name="UseCoWorkProvider">When false, skip CoWork tunneling on Cloud hosts and use the host's own provider configuration.</param>
 public sealed record NewSessionRequest(
     string? AgentId,
     string? Model,
@@ -286,7 +287,8 @@ public sealed record NewSessionRequest(
     string? Prompt,
     string? WorkspaceId = null,
     bool InjectTaskPrompt = false,
-    bool? LaunchAsGui = null);
+    bool? LaunchAsGui = null,
+    bool? UseCoWorkProvider = null);
 
 /// <summary>One model entry offered by a CoWork managed provider when launching an agent on Octopus Cloud.</summary>
 public sealed record MobileCloudModelOption(string Id, string Label, string Tier = "None");

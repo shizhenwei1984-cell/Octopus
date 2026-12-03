@@ -21,13 +21,21 @@ public partial class WorkspaceGroupView : UserControl
         _model = DataContext as WorkspaceGroupViewModel;
         if (_model is null) return;
 
-        var entries = new List<MenuFactory.Entry>
+        var entries = new List<MenuFactory.Entry>();
+        if (_model.CanReveal)
         {
-            new(AppLangResources.Get(AppLangResourceKind.WorkspaceRevealFolder), _model.RevealCommand, Glyph: ArcIcons.Folder),
+            entries.Add(new(AppLangResources.Get(AppLangResourceKind.WorkspaceRevealFolder), _model.RevealCommand, Glyph: ArcIcons.Folder));
+        }
+        entries.AddRange(
+        [
             new(RunConfigText.Get("运行 / 测试配置…", "Run / Test Configurations…"),
                 new CommunityToolkit.Mvvm.Input.RelayCommand(() => RunConfigsRequest.Raise(HeaderButton, _model.WorkspaceId)),
                 Glyph: Lucide.Geometry(LucideIconKind.Play)),
-        };
+        ]);
+        if (_model.CanFetchBack)
+        {
+            entries.Add(new(_model.FetchBackLabel, _model.FetchBackCommand, Glyph: Lucide.Geometry(LucideIconKind.Download)));
+        }
         if (_model.HasTaskUrl)
         {
             entries.Add(new(_model.OpenTaskLabel, _model.OpenTaskCommand, Glyph: ArcIcons.ExternalLink));

@@ -92,6 +92,12 @@ public sealed class TerminalInlineImageParser
                 var esc = data[i..].IndexOf((byte)0x1B);
                 if (esc < 0) return;
                 i += esc + 1;
+                // Fast-skip CSI (ESC [) sequences (SGR colors, cursor moves) without leaving Ground.
+                if (i < data.Length && data[i] == (byte)'[')
+                {
+                    i++;
+                    continue;
+                }
                 _state = State.AfterEsc;
                 continue;
             }

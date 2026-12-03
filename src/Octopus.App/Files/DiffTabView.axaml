@@ -1,6 +1,7 @@
 <UserControl xmlns="https://github.com/avaloniaui"
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
              xmlns:arc="https://github.com/AIDotNet/TKCode.Arc"
+             xmlns:common="using:Octopus.App.Common"
              xmlns:l="using:Octopus.App.Localization"
              xmlns:lucide="https://github.com/AIDotNet/TKCode.Arc/lucide"
              xmlns:vm="using:Octopus.App.Files"
@@ -118,21 +119,25 @@
                                 CornerRadius="0"
                                 AutomationProperties.Name="{Binding Title}" />
 
-                <arc:ScrollArea x:Name="Scroller" Orientation="Both" FadeLength="0" IsVisible="{Binding ShowUnifiedFallback}">
-                    <vm:CodeView x:Name="Lines" Text="{Binding CodeText}" Marks="{Binding Marks}" Language="{Binding Language}"
-                                 WrapLines="{Binding WrapLines}" FontSize="{Binding FontSize}"
-                                 FontFamily="{arc:ArcDesignTokenResource MonoFontFamily}"
-                                 Background="{arc:ArcDesignTokenResource Background}"
-                                 Foreground="{arc:ArcDesignTokenResource Foreground}"
-                                 MutedForeground="{arc:ArcDesignTokenResource TextSecondary}"
-                                 GutterForeground="{arc:ArcDesignTokenResource TextMuted}"
-                                 HoverBrush="{arc:ArcDesignTokenResource SurfaceMuted}"
-                                 SelectionBrush="{arc:ArcDesignTokenResource AccentSubtle}"
-                                 DividerBrush="{arc:ArcDesignTokenResource BorderSubtle}"
-                                 AddedBrush="{arc:ArcDesignTokenResource Success}"
-                                 RemovedBrush="{arc:ArcDesignTokenResource Danger}"
-                                 HunkBrush="{arc:ArcDesignTokenResource Accent}" />
-                </arc:ScrollArea>
+                <common:DeferredContent x:Name="FallbackSlot" IsRealized="{Binding ShowUnifiedFallback}">
+                    <DataTemplate x:DataType="vm:DiffTabViewModel">
+                        <arc:ScrollArea x:Name="Scroller" Orientation="Both" FadeLength="0" IsVisible="{Binding ShowUnifiedFallback}">
+                            <vm:CodeView x:Name="Lines" Text="{Binding CodeText}" Marks="{Binding Marks}" Language="{Binding Language}"
+                                         WrapLines="{Binding WrapLines}" FontSize="{Binding FontSize}"
+                                         FontFamily="{arc:ArcDesignTokenResource MonoFontFamily}"
+                                         Background="{arc:ArcDesignTokenResource Background}"
+                                         Foreground="{arc:ArcDesignTokenResource Foreground}"
+                                         MutedForeground="{arc:ArcDesignTokenResource TextSecondary}"
+                                         GutterForeground="{arc:ArcDesignTokenResource TextMuted}"
+                                         HoverBrush="{arc:ArcDesignTokenResource SurfaceMuted}"
+                                         SelectionBrush="{arc:ArcDesignTokenResource AccentSubtle}"
+                                         DividerBrush="{arc:ArcDesignTokenResource BorderSubtle}"
+                                         AddedBrush="{arc:ArcDesignTokenResource Success}"
+                                         RemovedBrush="{arc:ArcDesignTokenResource Danger}"
+                                         HunkBrush="{arc:ArcDesignTokenResource Accent}" />
+                        </arc:ScrollArea>
+                    </DataTemplate>
+                </common:DeferredContent>
 
                 <arc:EmptyState IsVisible="{Binding HasNotice}" Description="{Binding Notice}"
                                 Icon="{x:Static arc:ArcIcons.FileText}"

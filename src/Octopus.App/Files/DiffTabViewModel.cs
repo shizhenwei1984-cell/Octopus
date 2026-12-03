@@ -36,6 +36,16 @@ public sealed partial class DiffTabViewModel : ObservableObject, IDisposable
     private bool _editorLoading;
     private int _version;
     private bool _disposed;
+    private bool _isHostVisible = true;
+    private bool _dirtyWhileHidden;
+    private bool _watching;
+    private int _watchGeneration;
+    private bool _hasLoaded;
+    private GitFileDiff? _pendingFallbackDiff;
+    private bool _fallbackMaterialized = true;
+    private string _codeText = "";
+    private IReadOnlyList<CodeLineMark> _marks = [];
+    private IReadOnlyList<DiffRowViewModel> _rows = [];
 
     public DiffTabViewModel(
         DiffTabRequest request,
@@ -72,11 +82,7 @@ public sealed partial class DiffTabViewModel : ObservableObject, IDisposable
         EditorLanguageId = FileLanguages.ForCodeEditor(name);
 
         // What a commit or ref-to-ref diff changed never changes: nothing to watch.
-        if (request.Commit is null && request.BaseRef is null)
-        {
-            _watches.Add(files.WatchFile(request.FullPath, Reload, Debounce));
-            _ = WatchRepositoryAsync();
-        }
+        StartWatches();
         InitPrReview();
         _ = RefreshAsync();
     }
@@ -133,9 +139,18 @@ public sealed partial class DiffTabViewModel : ObservableObject, IDisposable
     [ObservableProperty] public partial bool IsDirty { get; private set; }
 
     /// <summary>The lines' text (one per row, each ended by a newline) and what the unified fallback view needs.</summary>
-    [ObservableProperty] public partial string CodeText { get; private set; } = "";
-    [ObservableProperty] public partial IReadOnlyList<CodeLineMark> Marks { get; private set; } = [];
-    [ObservableProperty] public partial IReadOnlyList<DiffRowViewModel> Rows { get; private set; } = [];
+    public string CodeText
+    {
+        get { EnsureFallbackMaterialized(); return _codeText; }
+    }
+    public IReadOnlyList<CodeLineMark> Marks
+    {
+        get { EnsureFallbackMaterialized(); return _marks; }
+    }
+    public IReadOnlyList<DiffRowViewModel> Rows
+    {
+        get { EnsureFallbackMaterialized(); return _rows; }
+    }
 
     /// <summary>Said instead of the lines: binary, too large, no changes, unreadable. Null while lines show.</summary>
     [ObservableProperty] public partial string? Notice { get; private set; }
@@ -172,7 +187,7 @@ public sealed partial class DiffTabViewModel : ObservableObject, IDisposable
     public bool HasNotice => Notice is not null;
     public bool HasRows => Notice is null;
     public bool ShowDiffEditor => HasRows && UseDiffEditor;
-    public bool ShowUnifiedFallback => HasRows && !UseDiffEditor;
+    public bool ShowUnifiedFallback => _hasLoaded && HasRows && !UseDiffEditor;
     public bool IsDiffReadOnly => !IsEditing;
     public bool HasUnsavedChanges => IsDirty && IsEditing;
     public bool CanSave => IsEditing;
@@ -359,23 +374,82 @@ public sealed partial class DiffTabViewModel : ObservableObject, IDisposable
         _lastCodeEditor = exp.CodeEditor;
         _ui.Post(() =>
         {
-            if (!_disposed && !HasUnsavedChanges) _ = RefreshAsync();
+            if (_disposed || HasUnsavedChanges) return;
+            if (!_isHostVisible)
+            {
+                _dirtyWhileHidden = true;
+                return;
+            }
+            _ = RefreshAsync();
         });
+    }
+
+    public void SetHostVisible(bool visible)
+    {
+        if (_disposed || _isHostVisible == visible) return;
+        _isHostVisible = visible;
+        if (!visible)
+        {
+            // Pause file + .git watchers while this diff tab is in an inactive tab or project so commits
+            // don't spawn background git subprocesses for hidden diff tabs.
+            StopWatches();
+            return;
+        }
+        if (_request.Commit is null && _request.BaseRef is null)
+        {
+            StartWatches();
+            _dirtyWhileHidden = false;
+            if (!HasUnsavedChanges) _ = RefreshAsync();
+        }
+        else if (_dirtyWhileHidden && !HasUnsavedChanges)
+        {
+            _dirtyWhileHidden = false;
+            _ = RefreshAsync();
+        }
     }
 
     private void Reload() => _ui.Post(() =>
     {
-        if (!HasUnsavedChanges) _ = RefreshAsync();
+        if (_disposed || HasUnsavedChanges) return;
+        if (!_isHostVisible)
+        {
+            _dirtyWhileHidden = true;
+            return;
+        }
+        _ = RefreshAsync();
     });
 
-    private async Task WatchRepositoryAsync()
+    private void StartWatches()
+    {
+        if (_disposed || _watching || _request.Commit is not null || _request.BaseRef is not null)
+        {
+            return;
+        }
+        _watching = true;
+        var generation = ++_watchGeneration;
+        _watches.Add(_files.WatchFile(Request.FullPath, Reload, Debounce));
+        _ = WatchRepositoryAsync(generation);
+    }
+
+    private void StopWatches()
+    {
+        _watching = false;
+        _watchGeneration++;
+        foreach (var watch in _watches) watch.Dispose();
+        _watches.Clear();
+    }
+
+    private async Task WatchRepositoryAsync(int generation)
     {
         var directory = System.IO.Path.GetDirectoryName(Request.FullPath);
         if (directory is null || !System.IO.Directory.Exists(directory)) return;
         var directories = await _git.GetGitDirectoriesAsync(directory);
         if (directories is null) return;
-        if (_disposed) return;
-        _watches.Add(_files.WatchGitDirectory(directories.GitDirectory, directories.CommonDirectory, Reload, Debounce));
+        _ui.Post(() =>
+        {
+            if (_disposed || !_watching || generation != _watchGeneration) return;
+            _watches.Add(_files.WatchGitDirectory(directories.GitDirectory, directories.CommonDirectory, Reload, Debounce));
+        });
     }
 
     /// <summary>Reads the diff again. A newer read makes an older one drop its result.</summary>
@@ -574,16 +648,51 @@ public sealed partial class DiffTabViewModel : ObservableObject, IDisposable
         return normalized.Length == 0 ? [] : normalized.Split('\n');
     }
 
+    private void EnsureFallbackMaterialized()
+    {
+        if (_fallbackMaterialized) return;
+        _fallbackMaterialized = true;
+        var diff = _pendingFallbackDiff;
+        _pendingFallbackDiff = null;
+        if (diff is null or { Kind: not GitFileDiffKind.Text } || diff.Lines.Count == 0)
+        {
+            UpdateFallbackData([], [], "");
+            return;
+        }
+        var digits = diff.Lines.Max(l => Math.Max(l.OldNumber ?? 0, l.NewNumber ?? 0)).ToString().Length;
+        var rows = diff.Lines.Select(l => new DiffRowViewModel(l, digits)).ToArray();
+        var marks = rows.Select(r => r.ToMark()).ToArray();
+        var text = string.Concat(rows.Select(r => r.Text + "\n"));
+        UpdateFallbackData(rows, marks, text);
+    }
+
+    private void UpdateFallbackData(IReadOnlyList<DiffRowViewModel> rows, IReadOnlyList<CodeLineMark> marks, string text)
+    {
+        // Any change under .git reads the diff again, mostly to find it as it was: then the view keeps what it has
+        // instead of laying out and coloring every line again.
+        if (!string.Equals(text, _codeText, StringComparison.Ordinal) || !marks.SequenceEqual(_marks))
+        {
+            _rows = rows;
+            _marks = marks;
+            _codeText = text;
+            OnPropertyChanged(nameof(Rows));
+            OnPropertyChanged(nameof(Marks));
+            OnPropertyChanged(nameof(CodeText));
+        }
+    }
+
     private void Apply(GitFileDiff? diff, GitFileDiffPair? pair, CodeFileText? worktreeDoc, byte[]? diskHash, long diskLength)
     {
+        var firstLoad = !_hasLoaded;
+        _hasLoaded = true;
         TruncatedNotice = null;
         Added = diff?.Added ?? 0;
         Removed = diff?.Removed ?? 0;
         if (diff is null or { Kind: not GitFileDiffKind.Text })
         {
-            Rows = [];
-            CodeText = "";
-            Marks = [];
+            _pendingFallbackDiff = null;
+            _fallbackMaterialized = true;
+            UpdateFallbackData([], [], "");
             UseDiffEditor = false;
             IsEditing = false;
             IsDirty = false;
@@ -595,27 +704,25 @@ public sealed partial class DiffTabViewModel : ObservableObject, IDisposable
                 GitFileDiffKind.Empty => AppLangResourceKind.DiffEmpty,
                 _ => AppLangResourceKind.DiffFailed,
             });
+            if (firstLoad) OnPropertyChanged(nameof(ShowUnifiedFallback));
             return;
         }
-        var digits = diff.Lines.Max(l => Math.Max(l.OldNumber ?? 0, l.NewNumber ?? 0)).ToString().Length;
-        var rows = diff.Lines.Select(l => new DiffRowViewModel(l, digits)).ToArray();
-        var marks = rows.Select(r => r.ToMark()).ToArray();
-        var text = string.Concat(rows.Select(r => r.Text + "\n"));
-        // Any change under .git reads the diff again, mostly to find it as it was: then the view keeps what it has
-        // instead of laying out and coloring every line again.
-        if (!string.Equals(text, CodeText, StringComparison.Ordinal) || !marks.SequenceEqual(Marks))
-        {
-            Rows = rows;
-            Marks = marks;
-            CodeText = text;
-        }
         Notice = null;
+        var willUseDiffEditor = !diff.IsTruncated && pair is not null;
+        _pendingFallbackDiff = diff;
+        _fallbackMaterialized = false;
+        if (!willUseDiffEditor)
+        {
+            // Unified CodeView fallback is visible: materialize rows/marks/text now.
+            EnsureFallbackMaterialized();
+        }
         if (diff.IsTruncated)
         {
             TruncatedNotice = AppLangResources.Format(AppLangResourceKind.DiffTruncated, diff.Lines.Count, diff.TotalLines);
             UseDiffEditor = false;
             IsEditing = false;
             IsDirty = false;
+            if (firstLoad) OnPropertyChanged(nameof(ShowUnifiedFallback));
             return;
         }
         if (pair is not null)
@@ -646,6 +753,7 @@ public sealed partial class DiffTabViewModel : ObservableObject, IDisposable
             IsEditing = false;
             IsDirty = false;
         }
+        if (firstLoad) OnPropertyChanged(nameof(ShowUnifiedFallback));
     }
 
     public void BeginDiffLoad() => _editorLoading = true;
@@ -703,7 +811,6 @@ public sealed partial class DiffTabViewModel : ObservableObject, IDisposable
         _disposed = true;
         _settings.Changed -= OnSettingsChanged;
         DisposePrReview();
-        foreach (var watch in _watches) watch.Dispose();
-        _watches.Clear();
+        StopWatches();
     }
 }

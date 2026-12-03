@@ -412,6 +412,45 @@ public sealed class BotGroupIssuesTests : IDisposable
         Assert.Equal("-5", vmModels.RemovedText);
     }
 
+    [AvaloniaFact]
+    public async Task Member_activity_and_impacted_files_follow_every_change_of_the_room()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        using var harness = CreateHarness();
+        var botA = harness.CreateBot("Sage");
+        var botB = harness.CreateBot("Atlas");
+        var group = harness.Groups.CreateGroup(new CreateBotGroupRequest(
+            "Pair",
+            [botA.Id, botB.Id],
+            new BotGroupReplyMode { Kind = BotGroupReplyModeKind.All }));
+
+        await harness.Groups.SendMessageAsync(group.Id, group.Revision, "Split the work", cancellationToken: ct);
+        var dA = harness.Deliveries.Single(d => d.BotId == botA.Id);
+        var dB = harness.Deliveries.Single(d => d.BotId == botB.Id);
+        Assert.True(harness.Groups.IsGroupWorking(group.Id));
+        Assert.True(harness.Groups.GetMemberLiveActivity(group.Id, null, botA.Id)!.IsRunning);
+        Assert.True(harness.Groups.GetMemberLiveActivity(group.Id, null, botB.Id)!.IsRunning);
+        Assert.Empty(harness.Groups.GetImpactedFiles(group.Id));
+
+        await harness.Groups.HandleTurnSettledAsync(dA.ChatId, dA.OperationId, "Done.", cancelled: false, error: null,
+            impactedFiles: [new BotGroupFileChange { Path = "src/A.cs", Kind = "create", AddedLines = 10 }]);
+        Assert.False(harness.Groups.GetMemberLiveActivity(group.Id, null, botA.Id)!.IsRunning);
+        Assert.True(harness.Groups.GetMemberLiveActivity(group.Id, null, botB.Id)!.IsRunning);
+        var created = Assert.Single(harness.Groups.GetImpactedFiles(group.Id));
+        Assert.Equal(("src/A.cs", "Sage", 10), (created.Path, created.BotName, created.AddedLines));
+
+        // A bot renamed later is shown under its new name, though the transcript did not change.
+        harness.Bots.RenameBot(botA.Id, "Sage II");
+        Assert.Equal("Sage II", Assert.Single(harness.Groups.GetImpactedFiles(group.Id)).BotName);
+
+        await harness.Groups.HandleTurnSettledAsync(dB.ChatId, dB.OperationId, "Done too.", cancelled: false, error: null,
+            impactedFiles: [new BotGroupFileChange { Path = "src/A.cs", Kind = "edit", AddedLines = 2, RemovedLines = 1 }]);
+        Assert.False(harness.Groups.IsGroupWorking(group.Id));
+        Assert.False(harness.Groups.GetMemberLiveActivity(group.Id, null, botB.Id)!.IsRunning);
+        var edited = Assert.Single(harness.Groups.GetImpactedFiles(group.Id));
+        Assert.Equal(("Atlas", "edit", 12, 1), (edited.BotName, edited.Kind, edited.AddedLines, edited.RemovedLines));
+    }
+
     // ---- Issue #65: Stop All stops every thread, clears spinner/approvals, and cancels in-flight turns ----
 
     [AvaloniaFact]

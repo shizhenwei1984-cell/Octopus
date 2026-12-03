@@ -32,7 +32,7 @@ public sealed partial class LauncherViewModel : ObservableObject
     private readonly IWorkspaceManager? _workspaces;
     private readonly IModelProviderService? _providers;
     private readonly IAgentBackendResolver? _backends;
-    private readonly Remote.CloudAutoStartService? _cloud;
+    private readonly Remote.RemoteClientRuntime? _remoteRuntime;
     private readonly Dictionary<string, AgentLaunchViewModel> _panels = [];
     private readonly Plugins.PluginWorkbench? _plugins;
     private string? _targetWorkspaceId;
@@ -89,8 +89,8 @@ public sealed partial class LauncherViewModel : ObservableObject
         IWorkspaceManager? workspaces = null,
         IModelProviderService? providers = null,
         IAgentBackendResolver? backends = null,
-        Remote.CloudAutoStartService? cloud = null,
-        Onboarding.IOnboardingLauncher? onboarding = null)
+        Onboarding.IOnboardingLauncher? onboarding = null,
+        Remote.RemoteClientRuntime? remoteRuntime = null)
     {
         _onboarding = onboarding;
         _plugins = plugins;
@@ -98,7 +98,7 @@ public sealed partial class LauncherViewModel : ObservableObject
         _workspaces = workspaces;
         _providers = providers;
         _backends = backends;
-        _cloud = cloud;
+        _remoteRuntime = remoteRuntime;
         _scanner = scanner;
         _catalog = catalog;
         _settings = settings;
@@ -126,8 +126,17 @@ public sealed partial class LauncherViewModel : ObservableObject
         _settings.Changed += (_, _) => ScheduleRefresh(invalidatePanels: true);
         _accounts?.Changed += (_, _) => ScheduleRefresh(invalidatePanels: true);
         _providers?.Changed += (_, _) => ScheduleRefresh(invalidatePanels: true);
+        _remoteRuntime?.StateChanged += OnRemoteHostStateChanged;
         plugins?.Manager.HostChanged += (_, _) => UiContext.PostToUi(RefreshViews);
-        Refresh();
+        RefreshCore(forceResetPanels: true, refreshViews: true);
+    }
+
+    private void OnRemoteHostStateChanged(string hostId)
+    {
+        if (string.Equals(_projects.Current?.RemoteHost, hostId, StringComparison.Ordinal))
+        {
+            ScheduleRefresh(invalidatePanels: true);
+        }
     }
 
     private void OnCurrentProjectChanged()
@@ -135,7 +144,7 @@ public sealed partial class LauncherViewModel : ObservableObject
         var current = _projects.Current;
         var hasProject = current is not null;
         var isRemoteProject = current is not null && !ProjectLocation.CanRunAgents(current);
-        var remoteHost = current?.RemoteHost;
+        var remoteHost = TargetHost();
         var hasBackends = current?.AgentBackends is { Count: > 0 };
         var hasAccounts = current?.AgentAccounts is { Count: > 0 };
         var hasSandbox = current?.Sandbox is not null;
@@ -230,7 +239,41 @@ public sealed partial class LauncherViewModel : ObservableObject
     {
         _targetWorkspaceId = workspaceId;
         UpdateWorkspaceBanner(isGitProject);
+        // A workspace on another computer lists that computer's agents: a different target host means other rows.
+        if (_hasInitialized && !string.Equals(TargetHost(), _lastProjectRemoteHost, StringComparison.Ordinal))
+        {
+            ScheduleRefresh(invalidatePanels: true);
+        }
     }
+
+    /// <summary>
+    /// The workspace on another computer the next launch goes to (the target one, or the active tab's when none is
+    /// set), or null when it goes to this computer or the project's own host (design/27).
+    /// </summary>
+    private ProjectWorkspace? TargetDeviceWorkspace()
+    {
+        var project = _projects.Current;
+        if (project is null || !ProjectLocation.IsOnThisComputer(project) || _targetWorkspaceId == IItemOpener.DefaultWorkspaceId) return null;
+        var id = _targetWorkspaceId;
+        if (id is null && project.ActiveItemId is { } activeId)
+        {
+            id = project.Items.FirstOrDefault(i => i.Id == activeId)?.WorkspaceId;
+        }
+        return _projects.FindWorkspace(project, id) is { } ws && ws.IsOnOtherDevice() ? ws : null;
+    }
+
+    /// <summary>The host agents of the next launch run on: the project's own, or its target workspace's; null: here.</summary>
+    private string? TargetHost() => _projects.Current?.RemoteHost ?? TargetDeviceWorkspace()?.Device?.HostId;
+
+    /// <summary>The default model source of an agent on a device workspace's computer (D4: a local tunnel when one fits).</summary>
+    private string? DeviceDefaultBackend(string agentId, Project project, string hostId) =>
+        Remote.DeviceBackendDefaults.Resolve(
+            agentId,
+            project,
+            _providers,
+            _catalog,
+            _settings.Current.Agents.ProfileOf(agentId),
+            TryGetRemoteRuntime()?.ClientOf(hostId)?.SupportsLlmTunnel);
 
     private void UpdateWorkspaceBanner(bool isGitProject)
     {
@@ -263,6 +306,9 @@ public sealed partial class LauncherViewModel : ObservableObject
 
     /// <summary>The current project is somewhere agents cannot run (an SSH host): the menu says so instead of listing them.</summary>
     public bool IsRemoteProject => _projects.Current is { } current && !ProjectLocation.CanRunAgents(current);
+    public bool IsRemoteHostProject => _projects.Current?.RemoteHost is not null;
+    public bool CanRescanAgents => !IsRemoteProject;
+    public string RescanAgentsLabel => AppLangResources.Get(IsScanning ? AppLangResourceKind.ScanningAgents : AppLangResourceKind.LauncherRescanAgents);
     public bool ShowRemoteNote => IsRemoteProject;
     public bool ShowScanning => IsScanning && Agents.Count == 0 && !IsRemoteProject;
     public bool ShowNoAgents => !IsScanning && Agents.Count == 0 && !IsRemoteProject;
@@ -271,32 +317,44 @@ public sealed partial class LauncherViewModel : ObservableObject
     public event EventHandler? CloseRequested;
 
     /// <summary>Reads the installed agents again and collapses the second panel.</summary>
-    public void Refresh() => RefreshCore(forceResetPanels: true, refreshViews: true);
+    public void Refresh()
+    {
+        RefreshCore(forceResetPanels: true, refreshViews: true);
+        if (TargetHost() is { } remoteHost
+            && ResolveRemoteRuntime() is { } remoteRuntime
+            && remoteRuntime.ClientOf(remoteHost) is not null)
+        {
+            // Ask the remote/cloud host to re-scan in the background (coalesced if one is already running) so agents
+            // installed manually in a remote terminal appear automatically without restarting the host or reconnecting.
+            _ = remoteRuntime.RefreshAgentsAsync(remoteHost, rescan: true, minInterval: null);
+        }
+    }
 
     private void RefreshCore(bool forceResetPanels, bool refreshViews)
     {
         var agents = _settings.Current.Agents;
         var currentProject = _projects.Current;
         var isRemoteProject = IsRemoteProject;
-        var isRemoteHost = currentProject?.RemoteHost is not null;
+        var targetHost = TargetHost();
+        var isRemoteHost = targetHost is not null;
 
         _lastHasProject = currentProject is not null;
         _lastProjectIsRemote = isRemoteProject;
-        _lastProjectRemoteHost = currentProject?.RemoteHost;
+        _lastProjectRemoteHost = targetHost;
         _lastProjectHasBackends = currentProject?.AgentBackends is { Count: > 0 };
         _lastProjectHasAccounts = currentProject?.AgentAccounts is { Count: > 0 };
         _lastProjectHasSandbox = currentProject?.Sandbox is not null;
 
         var rows = new List<AgentRowSpec>();
         var installed = isRemoteProject ? Enumerable.Empty<AgentInstallation>() : _scanner.Current.Installations;
-        if (currentProject is { RemoteHost: { } remoteHost })
+        var remoteRuntime = isRemoteHost ? ResolveRemoteRuntime() : null;
+        if (currentProject is not null && targetHost is { } remoteHost)
         {
             // A project on another computer: the agents that computer has, with its own default first.
             installed = [];
-            var remoteRuntime = TryGetRemoteRuntime();
             foreach (var agent in remoteRuntime?.AgentsOf(remoteHost) ?? [])
             {
-                var (badge, isTunnel) = ResolveSourceBadge(agent.Id, currentProject, isRemoteHost: true);
+                var (badge, isTunnel) = ResolveSourceBadge(agent.Id, currentProject, isRemoteHost: true, remoteHost);
                 var canUseGui = CanUseRemoteGui(remoteRuntime, remoteHost, agent, _catalog.Find(agent.Id));
                 rows.Add(new AgentRowSpec(
                     agent.Id,
@@ -345,7 +403,10 @@ public sealed partial class LauncherViewModel : ObservableObject
 
         RefreshPinnedPresets(ordered, isRemoteHost);
 
-        IsScanning = _scanner.IsScanning;
+        IsScanning = currentProject is { RemoteHost: { } scanningHost }
+            ? remoteRuntime?.IsRefreshingAgents(scanningHost) == true
+                || remoteRuntime?.StateOf(scanningHost) == Octopus.Remote.Client.RemoteHostState.Connecting
+            : _scanner.IsScanning;
         if (refreshViews)
         {
             RefreshViews();
@@ -382,8 +443,12 @@ public sealed partial class LauncherViewModel : ObservableObject
         {
             _lastIsRemoteProject = isRemoteProject;
             OnPropertyChanged(nameof(IsRemoteProject));
+            OnPropertyChanged(nameof(CanRescanAgents));
             OnPropertyChanged(nameof(ShowRemoteNote));
+            RescanAgentsCommand.NotifyCanExecuteChanged();
         }
+        OnPropertyChanged(nameof(IsRemoteHostProject));
+        OnPropertyChanged(nameof(CanOpenOnboarding));
         _hasInitialized = true;
     }
 
@@ -454,27 +519,25 @@ public sealed partial class LauncherViewModel : ObservableObject
         return true;
     }
 
-    private (string? Badge, bool IsTunnel) ResolveSourceBadge(string agentId, Project? project, bool isRemoteHost)
+    private (string? Badge, bool IsTunnel) ResolveSourceBadge(string agentId, Project? project, bool isRemoteHost, string? hostId = null)
     {
+        if (isRemoteHost && project is { RemoteHost: null } && hostId is not null)
+        {
+            // A device workspace of a local project: the tunnel it starts with, if any (D4).
+            return DeviceDefaultBackend(agentId, project, hostId) is { } deviceRef
+                && AgentBackendRefs.TryParseTunnel(deviceRef, out var devicePid)
+                && _providers?.Find(devicePid) is { } deviceProv
+                ? ($"⚡ {deviceProv.Name}", true)
+                : (null, false);
+        }
         if (isRemoteHost)
         {
-            var isCloudHost = _cloud?.IsCloudHost(project?.RemoteHost) ?? false;
             if (project?.AgentBackends is not null
                 && project.AgentBackends.TryGetValue(agentId, out var remoteRef)
                 && AgentBackendRefs.TryParseTunnel(remoteRef, out var tunnelPid)
-                && _providers?.Find(tunnelPid) is { Enabled: true, AllowRemoteTunnel: true } tunnelProv
-                && (!isCloudHost || CoWorkProviderIds.IsCoWorkProvider(tunnelProv.Id)))
+                && _providers?.Find(tunnelPid) is { Enabled: true, AllowRemoteTunnel: true } tunnelProv)
             {
                 return ($"⚡ {tunnelProv.Name}", true);
-            }
-            if (isCloudHost && _providers is not null && _catalog.Find(agentId) is { SupportsManagedProviders: true } cloudDef)
-            {
-                var coworkProv = _providers.ListCompatibleProviders(cloudDef, requireRemoteTunnel: true)
-                    .FirstOrDefault(p => CoWorkProviderIds.IsCoWorkProvider(p.Id));
-                if (coworkProv is not null)
-                {
-                    return ($"⚡ {coworkProv.Name}", true);
-                }
             }
             return (null, false);
         }
@@ -558,7 +621,8 @@ public sealed partial class LauncherViewModel : ObservableObject
         var preset = _providers.ListPinnedPresets().FirstOrDefault(p => p.Id == item.Id);
         if (preset is null) return;
 
-        var isRemoteHost = _projects.Current?.RemoteHost is not null;
+        var presetTargetHost = TargetHost();
+        var isRemoteHost = presetTargetHost is not null;
         var backendRef = string.IsNullOrWhiteSpace(preset.BackendRef) ? null : preset.BackendRef;
         if (isRemoteHost && backendRef is not null && AgentBackendRefs.TryParseProvider(backendRef, out var pid))
         {
@@ -570,9 +634,9 @@ public sealed partial class LauncherViewModel : ObservableObject
             accountId = accId;
         }
         AgentSurface? resolvedSurface = null;
-        if (isRemoteHost && _projects.Current?.RemoteHost is { } presetHostId)
+        if (presetTargetHost is { } presetHostId)
         {
-            var remoteRuntime = TryGetRemoteRuntime();
+            var remoteRuntime = ResolveRemoteRuntime();
             var remoteAgent = remoteRuntime?.AgentsOf(presetHostId)
                 .FirstOrDefault(a => string.Equals(a.Id, preset.AgentId, StringComparison.OrdinalIgnoreCase));
             resolvedSurface = ResolveRemoteDefaultSurface(remoteRuntime, presetHostId, remoteAgent, _catalog.Find(preset.AgentId));
@@ -597,6 +661,8 @@ public sealed partial class LauncherViewModel : ObservableObject
         _lastShowNoAgents = ShowNoAgents;
         OnPropertyChanged(nameof(ShowScanning));
         OnPropertyChanged(nameof(ShowNoAgents));
+        OnPropertyChanged(nameof(RescanAgentsLabel));
+        RescanAgentsCommand.NotifyCanExecuteChanged();
     }
 
     /// <summary>Shows the second panel of an agent; null collapses it.</summary>
@@ -647,14 +713,18 @@ public sealed partial class LauncherViewModel : ObservableObject
         {
             return;
         }
-        if (_projects.Current is { RemoteHost: { } remoteHostId } remoteProject)
+        if (_projects.Current is { } remoteProject && TargetHost() is { } remoteHostId)
         {
-            var remoteRuntime = TryGetRemoteRuntime();
+            var remoteRuntime = ResolveRemoteRuntime();
             var remoteAgent = remoteRuntime?.AgentsOf(remoteHostId)
                 .FirstOrDefault(a => string.Equals(a.Id, agent.Id, StringComparison.OrdinalIgnoreCase));
             var remoteSurface = ResolveRemoteDefaultSurface(remoteRuntime, remoteHostId, remoteAgent, _catalog.Find(agent.Id));
             string? tunnelRef = null;
-            if (remoteProject.AgentBackends is not null
+            if (remoteProject.RemoteHost is null)
+            {
+                tunnelRef = DeviceDefaultBackend(agent.Id, remoteProject, remoteHostId);
+            }
+            else if (remoteProject.AgentBackends is not null
                 && remoteProject.AgentBackends.TryGetValue(agent.Id, out var savedRef)
                 && AgentBackendRefs.TryParseTunnel(savedRef, out _))
             {
@@ -665,7 +735,7 @@ public sealed partial class LauncherViewModel : ObservableObject
                 BackendRef = tunnelRef,
                 Surface = remoteSurface,
             };
-            _opener.OpenAgent(agent.Id, remoteOptions);
+            _opener.OpenAgent(agent.Id, remoteOptions, _targetWorkspaceId);
             Close();
             return;
         }
@@ -674,6 +744,57 @@ public sealed partial class LauncherViewModel : ObservableObject
         Close();
     }
 
+    [RelayCommand(CanExecute = nameof(CanExecuteRescanAgents))]
+    private async Task RescanAgentsAsync()
+    {
+        if (IsRemoteProject) return;
+        if (_projects.Current is { RemoteHost: { } remoteHost })
+        {
+            var remoteRuntime = ResolveRemoteRuntime();
+            if (remoteRuntime is null) return;
+            IsScanning = true;
+            try
+            {
+                if (remoteRuntime.ClientOf(remoteHost) is null)
+                {
+                    try
+                    {
+                        if (remoteRuntime.Hosts.Find(remoteHost) is not null)
+                        {
+                            await remoteRuntime.ConnectAsync(remoteHost);
+                        }
+                        else
+                        {
+                            await remoteRuntime.ConnectCloudAsync(remoteHost);
+                        }
+                    }
+                    catch (Exception e) when (e is IOException or Octopus.Remote.Protocol.RemoteException or OperationCanceledException or ObjectDisposedException)
+                    {
+                        return;
+                    }
+                }
+                await remoteRuntime.RefreshAgentsAsync(remoteHost, rescan: true, minInterval: null);
+            }
+            finally
+            {
+                ScheduleRefresh(invalidatePanels: true);
+            }
+            return;
+        }
+
+        IsScanning = true;
+        try
+        {
+            await _scanner.ScanAsync();
+        }
+        finally
+        {
+            ScheduleRefresh(invalidatePanels: true);
+        }
+    }
+
+    private bool CanExecuteRescanAgents() => !IsScanning && !IsRemoteProject;
+
     [RelayCommand]
     private void OpenAgentSettings()
     {
@@ -681,7 +802,7 @@ public sealed partial class LauncherViewModel : ObservableObject
         _navigator.OpenSettings("agents");
     }
 
-    public bool CanOpenOnboarding => _onboarding is not null;
+    public bool CanOpenOnboarding => _onboarding is not null && !IsRemoteHostProject;
 
     /// <summary>No agent found: the setup guide walks through scanning or installing one.</summary>
     [RelayCommand]
@@ -712,12 +833,12 @@ public sealed partial class LauncherViewModel : ObservableObject
         var current = _settings.Current.Agents;
         var profile = current.ProfileOf(agent.Id);
         var currentProject = _projects.Current;
-        var isRemoteHost = currentProject?.RemoteHost is not null;
-        var isCloudHost = isRemoteHost && (_cloud?.IsCloudHost(currentProject?.RemoteHost) ?? false);
+        var panelTargetHost = TargetHost();
+        var isRemoteHost = panelTargetHost is not null;
 
         IReadOnlyList<AgentAccountRecord>? accounts = null;
         string? preferredAccountId = null;
-        if (_accounts is not null && currentProject is { RemoteHost: null } localProject)
+        if (_accounts is not null && !isRemoteHost && currentProject is { RemoteHost: null } localProject)
         {
             accounts = _accounts.GetAccounts(definition);
             preferredAccountId = _accounts.ResolvePreferredAccountId(definition, profile, localProject);
@@ -728,23 +849,14 @@ public sealed partial class LauncherViewModel : ObservableObject
         if (_providers is not null && definition.SupportsManagedProviders)
         {
             compatibleProviders = _providers.ListCompatibleProviders(definition, requireRemoteTunnel: isRemoteHost);
-            if (isCloudHost)
-            {
-                // Cloud hosts temporarily require CoWork providers exclusively.
-                compatibleProviders = compatibleProviders.Where(p => CoWorkProviderIds.IsCoWorkProvider(p.Id)).ToList();
-            }
 
-            if (isRemoteHost)
+            if (isRemoteHost && currentProject is { RemoteHost: null } deviceProject)
+            {
+                preferredBackendRef = DeviceDefaultBackend(definition.Id, deviceProject, panelTargetHost!);
+            }
+            else if (isRemoteHost)
             {
                 currentProject?.AgentBackends?.TryGetValue(definition.Id, out preferredBackendRef);
-                if (isCloudHost
-                    && (!AgentBackendRefs.TryParseTunnel(preferredBackendRef, out var savedPid)
-                        || !CoWorkProviderIds.IsCoWorkProvider(savedPid)))
-                {
-                    preferredBackendRef = compatibleProviders.Count > 0
-                        ? AgentBackendRefs.Tunnel(compatibleProviders[0].Id)
-                        : null;
-                }
             }
             else if (_backends is not null)
             {
@@ -752,7 +864,7 @@ public sealed partial class LauncherViewModel : ObservableObject
             }
         }
 
-        var isLocal = currentProject is null || ProjectLocation.IsOnThisComputer(currentProject);
+        var isLocal = currentProject is null || (ProjectLocation.IsOnThisComputer(currentProject) && !isRemoteHost);
         bool allowGui;
         AgentSurface defaultSurface;
         if (isLocal)
@@ -760,9 +872,9 @@ public sealed partial class LauncherViewModel : ObservableObject
             allowGui = definition.SupportsAcp;
             defaultSurface = AgentSurfaceResolver.Resolve(definition, current);
         }
-        else if (currentProject?.RemoteHost is { } panelHostId)
+        else if (panelTargetHost is { } panelHostId)
         {
-            var remoteRuntime = TryGetRemoteRuntime();
+            var remoteRuntime = ResolveRemoteRuntime();
             var remoteAgent = remoteRuntime?.AgentsOf(panelHostId)
                 .FirstOrDefault(a => string.Equals(a.Id, agent.Id, StringComparison.OrdinalIgnoreCase));
             allowGui = CanUseRemoteGui(remoteRuntime, panelHostId, remoteAgent, definition);
@@ -774,7 +886,7 @@ public sealed partial class LauncherViewModel : ObservableObject
             defaultSurface = AgentSurface.Terminal;
         }
         string? sandboxNotice = null;
-        if (currentProject is not null && ProjectLocation.IsOnThisComputer(currentProject))
+        if (currentProject is not null && ProjectLocation.IsOnThisComputer(currentProject) && !isRemoteHost)
         {
             if (Composition.AppHost.Services.GetService(typeof(Octopus.Sandbox.ISandboxManager))
                 is Octopus.Sandbox.ISandboxManager sandboxMgr)
@@ -825,12 +937,13 @@ public sealed partial class LauncherViewModel : ObservableObject
             isRemoteHostProject: isRemoteHost,
             onPin: _providers is null ? null : preset => _providers.PinPreset(preset),
             onOpenProviders: OpenProviderSettings,
-            requireTunnelProvider: isCloudHost,
             sandboxNotice: sandboxNotice,
             globalDefaultModel: current.DefaultModel);
         _panels[agent.Id] = panel;
         return panel;
     }
+
+    private Remote.RemoteClientRuntime? ResolveRemoteRuntime() => _remoteRuntime ?? TryGetRemoteRuntime();
 
     private static Remote.RemoteClientRuntime? TryGetRemoteRuntime()
     {

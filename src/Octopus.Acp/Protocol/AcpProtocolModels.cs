@@ -145,6 +145,8 @@ public sealed class AcpSessionStartResult
     public AcpSessionModeState? Modes { get; set; }
     public List<AcpSessionConfigOption> ConfigOptions { get; set; } = [];
     public AcpSessionModelState? Models { get; set; }
+    /// <summary>Populated when a requested <c>session/load</c> or <c>session/resume</c> failed and fell back to <c>session/new</c>.</summary>
+    public string? ResumeFallbackReason { get; set; }
 }
 
 public sealed class AcpAvailableCommand
@@ -314,6 +316,8 @@ public sealed class AcpToolCallUpdate
     public string? SubagentModel { get; set; }
     /// <summary>Full task prompt dispatched to a spawned subagent (e.g. <c>Agent.prompt</c> or <c>invoke_subagent.Prompt</c>).</summary>
     public string? SubagentPrompt { get; set; }
+    /// <summary>Session id of the child session a spawned subagent runs in, when the agent reports it (OpenCode <c>rawOutput.metadata.sessionId</c>/<c>taskId</c>).</summary>
+    public string? SubagentChildSessionId { get; set; }
     public string? WorktreeIsolation { get; set; }
     /// <summary>Subagent conversation or tool-call IDs targeted by a management tool (e.g. Antigravity <c>manage_subagents</c>).</summary>
     public List<string> TargetSubagentIds { get; set; } = [];

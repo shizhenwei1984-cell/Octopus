@@ -22,7 +22,8 @@ internal static class CollabModule
         foreach (var tool in Tools.CollabToolRegistry.BuiltIn) services.AddSingleton<Tools.ICollabTool>(tool);
         services.AddSingleton<ICollabRemoteHosts>(sp => new RuntimeCollabRemoteHosts(
             sp.GetRequiredService<Octopus.App.Remote.RemoteClientRuntime>(),
-            sp.GetService<Octopus.App.Remote.RemoteProjects>()));
+            sp.GetService<Octopus.App.Remote.RemoteProjects>(),
+            sp.GetService<Octopus.App.Services.Workspaces.IDeviceWorkspaceOperations>()));
         services.AddSingleton<CollabCoordinator>(sp => new CollabCoordinator(
             sp.GetRequiredService<IProjectService>(),
             sp.GetRequiredService<IAgentCatalog>(),

@@ -17,6 +17,8 @@ namespace Octopus.App.Files;
 public partial class DiffTabView : UserControl, ITabContent
 {
     private DiffTabViewModel? _model;
+    private CodeView? _fallbackLines;
+    private bool _isHostVisible = true;
     private int _loadedId;
 
     public DiffTabView()
@@ -25,6 +27,7 @@ public partial class DiffTabView : UserControl, ITabContent
         // Tunnel: Cmd/Ctrl+S works while the right-hand modified CodeEditor inside DiffEditor holds focus.
         AddHandler(KeyDownEvent, OnKeyDown, RoutingStrategies.Tunnel);
         Diff.PropertyChanged += OnDiffPropertyChanged;
+        FallbackSlot.Realized += OnFallbackRealized;
     }
 
     public DiffTabViewModel? Model => DataContext as DiffTabViewModel;
@@ -39,6 +42,37 @@ public partial class DiffTabView : UserControl, ITabContent
     {
         if (Model?.ShowDiffEditor == true) Diff.Focus();
         else Focus();
+    }
+
+    public void SetHostVisible(bool visible)
+    {
+        _isHostVisible = visible;
+        _model?.SetHostVisible(visible);
+    }
+
+    private void OnFallbackRealized(object? sender, EventArgs e)
+    {
+        _fallbackLines = FallbackSlot.Content switch
+        {
+            CodeView cv => cv,
+            ContentControl { Content: CodeView cv } => cv,
+            Control c => c.FindControl<CodeView>("Lines"),
+            _ => null,
+        };
+        ApplyMonoFontToFallback();
+    }
+
+    private void ApplyMonoFontToFallback()
+    {
+        if (_fallbackLines is null) return;
+        if (_model?.MonoFontFamily is { } family)
+        {
+            _fallbackLines.FontFamily = new FontFamily(family);
+        }
+        else
+        {
+            _fallbackLines.ClearValue(CodeView.FontFamilyProperty);
+        }
     }
 
     protected override void OnDataContextChanged(EventArgs e)
@@ -57,7 +91,7 @@ public partial class DiffTabView : UserControl, ITabContent
             Diff.OriginalText = "";
             Diff.ModifiedText = "";
             Diff.ClearValue(FontFamilyProperty);
-            Lines.ClearValue(CodeView.FontFamilyProperty);
+            _fallbackLines?.ClearValue(CodeView.FontFamilyProperty);
             return;
         }
         // The terminal's font when the person chose one; otherwise the theme's monospace stack (the XAML default).
@@ -65,12 +99,12 @@ public partial class DiffTabView : UserControl, ITabContent
         {
             var font = new FontFamily(family);
             Diff.FontFamily = font;
-            Lines.FontFamily = font;
+            _fallbackLines?.FontFamily = font;
         }
         else
         {
             Diff.ClearValue(FontFamilyProperty);
-            Lines.ClearValue(CodeView.FontFamilyProperty);
+            _fallbackLines?.ClearValue(CodeView.FontFamilyProperty);
         }
         _model.ReadModifiedEditor = () => Diff.ModifiedText ?? "";
         _model.ReadCurrentModifiedLine = () =>
@@ -79,6 +113,7 @@ public partial class DiffTabView : UserControl, ITabContent
             return editor is null ? null : Code.CodeEditorInterop.GetSelection(editor)?.PositionLineNumber;
         };
         _model.PropertyChanged += OnModelPropertyChanged;
+        _model.SetHostVisible(_isHostVisible);
         LoadDiffIfNeeded();
     }
 

@@ -445,13 +445,23 @@ public partial class AgentTimelineView : UserControl
             if (shouldCollapse)
             {
                 _turnVisibleIndices[turn.AnchorItem] = desired.Count;
-                CollapsedTurnItem row = new(
-                    turn.TurnIndex,
-                    turn.Items,
-                    turn.UserTurn,
-                    turn.AssistantTurn,
-                    OnCollapsedTurnExpandRequested);
-                if (_collapsedRows.TryGetValue(turn.AnchorItem, out var shown) && AreVisibleItemsEquivalent(shown, row)) row = shown;
+                // Reuse existing CollapsedTurnItem for already-frozen historical turns without allocating a throwaway VM.
+                if (!_collapsedRows.TryGetValue(turn.AnchorItem, out var row)
+                    || row.TurnIndex != turn.TurnIndex
+                    || !ReferenceEquals(row.UserTurn, turn.UserTurn)
+                    || !ReferenceEquals(row.AssistantTurn, turn.AssistantTurn)
+                    || (turn.AssistantTurn is { IsFrozen: false }))
+                {
+                    CollapsedTurnItem candidate = new(
+                        turn.TurnIndex,
+                        turn.Items,
+                        turn.UserTurn,
+                        turn.AssistantTurn,
+                        OnCollapsedTurnExpandRequested);
+                    row = _collapsedRows.TryGetValue(turn.AnchorItem, out var shown) && AreVisibleItemsEquivalent(shown, candidate)
+                        ? shown
+                        : candidate;
+                }
                 collapsedRows[turn.AnchorItem] = row;
                 desired.Add(row);
             }
@@ -768,17 +778,16 @@ public partial class AgentTimelineView : UserControl
         SearchMatchSummary = $"1 / {_searchMatchTurnIndices.Count}";
         if (expandMatches)
         {
-            var minTurn = _searchMatchTurnIndices[0];
-            foreach (var idx in _searchMatchTurnIndices)
+            // Only expand the active match (not every matching turn) so typing a common character
+            // in a 100+ turn conversation never synchronously mounts hundreds of Markdown subtrees.
+            var firstMatch = _searchMatchTurnIndices[0];
+            _manuallyExpandedAnchors.Add(_turns[firstMatch].AnchorItem);
+            if (firstMatch < _visibleStartTurnIndex)
             {
-                _manuallyExpandedAnchors.Add(_turns[idx].AnchorItem);
-            }
-            if (minTurn < _visibleStartTurnIndex)
-            {
-                _visibleTurnLimit = Math.Max(_visibleTurnLimit, _turns.Count - minTurn);
+                _visibleTurnLimit = Math.Max(_visibleTurnLimit, _turns.Count - firstMatch);
             }
             RebuildVisibleWindow(ItemsSource);
-            JumpToTurn(_searchMatchTurnIndices[0]);
+            JumpToTurn(firstMatch);
         }
         return _searchMatchTurnIndices.ToArray();
     }
@@ -809,9 +818,27 @@ public partial class AgentTimelineView : UserControl
         return false;
     }
 
+    private DispatcherTimer? _searchDebounceTimer;
+
     private void OnSearchQueryChanged(string? query)
     {
-        SearchTurns(query, expandMatches: !string.IsNullOrWhiteSpace(query));
+        if (string.IsNullOrWhiteSpace(query))
+        {
+            _searchDebounceTimer?.Stop();
+            SearchTurns(query, expandMatches: false);
+            return;
+        }
+        if (_searchDebounceTimer is null)
+        {
+            _searchDebounceTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(160) };
+            _searchDebounceTimer.Tick += (_, _) =>
+            {
+                _searchDebounceTimer.Stop();
+                SearchTurns(SearchQuery, expandMatches: !string.IsNullOrWhiteSpace(SearchQuery));
+            };
+        }
+        _searchDebounceTimer.Stop();
+        _searchDebounceTimer.Start();
     }
 
     private void OnExpandAllTurnsClick(object? sender, RoutedEventArgs e) => ExpandAllTurns();

@@ -38,6 +38,7 @@ public sealed class RemoteConnection : IAsyncDisposable
     private volatile int _compressThreshold = FrameCodec.DefaultThreshold;
     private volatile int _negotiatedVersion = RemoteProtocol.Version;
     private volatile int _maxChunkBytes = RemoteMethods.StreamChunkBytes;
+    private volatile int _maxPayloadBytes = SecureChannel.MaxMessageLength;
     private long _lastRttTicks;
     private int _migrationCount;
 
@@ -53,6 +54,8 @@ public sealed class RemoteConnection : IAsyncDisposable
     public FrameCompressionKind Compression => _compression;
     /// <summary>The negotiated chunk size in bytes for snapshots and binary streams.</summary>
     public int MaxChunkBytes => _maxChunkBytes;
+    /// <summary>The largest payload the peer accepts once decompressed (<see cref="TransportNegotiation.MaxPayloadBytes"/>).</summary>
+    public int MaxPayloadBytes => _maxPayloadBytes;
     /// <summary>The most recently measured round-trip time from <see cref="PingAsync"/>, or null before the first pong.</summary>
     public TimeSpan? LastRtt => Interlocked.Read(ref _lastRttTicks) is > 0 and var ticks ? TimeSpan.FromTicks(ticks) : null;
     /// <summary>How many times this connection has migrated to a new underlying <see cref="SecureChannel"/>.</summary>
@@ -67,12 +70,14 @@ public sealed class RemoteConnection : IAsyncDisposable
     public Task Completion => _completion.Task;
 
     /// <summary>Applies the protocol v2 parameters negotiated during <c>hello</c>.</summary>
-    public void ConfigureNegotiatedProtocol(int version, FrameCompressionKind compression, int compressThreshold = FrameCodec.DefaultThreshold, int maxChunkBytes = RemoteMethods.StreamChunkBytes)
+    public void ConfigureNegotiatedProtocol(int version, FrameCompressionKind compression, int compressThreshold = FrameCodec.DefaultThreshold,
+        int maxChunkBytes = RemoteMethods.StreamChunkBytes, int? maxPayloadBytes = null)
     {
         _negotiatedVersion = Math.Max(RemoteProtocol.Version, version);
         _compression = compression;
         _compressThreshold = Math.Max(64, compressThreshold);
         _maxChunkBytes = Math.Clamp(maxChunkBytes, 4 * 1024, 256 * 1024);
+        _maxPayloadBytes = Math.Clamp(maxPayloadBytes ?? SecureChannel.MaxMessageLength, SecureChannel.MaxMessageLength, FrameCodec.MaxDecompressedLength);
     }
 
     /// <summary>Answers calls of <paramref name="method"/>. An exception from the handler goes back as an error; a <see cref="RemoteException"/> with its own code.</summary>
@@ -105,7 +110,11 @@ public sealed class RemoteConnection : IAsyncDisposable
         if (Interlocked.Exchange(ref _started, 1) == 0) _ = Task.Run(ReceiveLoopAsync);
     }
 
-    /// <summary>Calls a method on the other side and waits for its answer. Throws <see cref="RemoteException"/> for an error answer and <see cref="IOException"/> when the connection ends first.</summary>
+    /// <summary>
+    /// Calls a method on the other side and waits for its answer. Throws <see cref="RemoteException"/> for an error answer
+    /// (<see cref="RemoteProtocol.MessageTooLarge"/> when the request or its answer does not fit in a frame) and
+    /// <see cref="IOException"/> when the connection ends first.
+    /// </summary>
     public async Task<TResult> RequestAsync<TParams, TResult>(string method, TParams parameters, JsonTypeInfo<TParams> parametersType,
         JsonTypeInfo<TResult> resultType, CancellationToken cancellationToken = default)
     {
@@ -301,7 +310,11 @@ public sealed class RemoteConnection : IAsyncDisposable
         await _sendGate.WaitAsync(header.IsHighPriority, cancellationToken).ConfigureAwait(false);
         try
         {
-            var (buffer, length) = FrameCodec.PackPooled(header, payload.Span, _compression, _compressThreshold);
+            if (!FrameCodec.TryPackPooled(header, payload.Span, _compression, _compressThreshold, _maxPayloadBytes, out var buffer, out var length))
+            {
+                throw new RemoteException(RemoteProtocol.MessageTooLarge,
+                    $"A message of {payload.Length:N0} bytes is too large for the remote link (at most {_maxPayloadBytes:N0} bytes, compressed into {SecureChannel.MaxMessageLength:N0}).");
+            }
             try
             {
                 CancellationTokenSource? transientLimit = null;
@@ -536,25 +549,37 @@ public sealed class RemoteConnection : IAsyncDisposable
         catch (Exception e) { error = (RemoteProtocol.InternalError, e.Message); }
         try
         {
-            await SendJsonAsync(FrameType.Response, writer =>
+            try
             {
-                writer.WriteNumber("id", id);
-                if (error is { } failure)
-                {
-                    writer.WriteStartObject("error");
-                    writer.WriteNumber("code", failure.Code);
-                    writer.WriteString("message", failure.Message);
-                    writer.WriteEndObject();
-                }
-                else
-                {
-                    writer.WritePropertyName("result");
-                    writer.WriteRawValue(result!);
-                }
-            }, _closed.Token).ConfigureAwait(false);
+                await SendAnswerAsync(id, result, error).ConfigureAwait(false);
+            }
+            catch (RemoteException e) when (e.Code == RemoteProtocol.MessageTooLarge && error is null)
+            {
+                // The answer does not fit in a frame: say so, or the caller would wait for it forever.
+                await SendAnswerAsync(id, null, (RemoteProtocol.MessageTooLarge,
+                    $"The answer to '{method}' is {result!.Length:N0} bytes, too large for the remote link.")).ConfigureAwait(false);
+            }
         }
-        catch (Exception e) when (e is IOException or OperationCanceledException or ObjectDisposedException) { }
+        catch (Exception e) when (e is IOException or OperationCanceledException or ObjectDisposedException or RemoteException) { }
     }
+
+    private ValueTask SendAnswerAsync(long id, byte[]? result, (int Code, string Message)? error) =>
+        SendJsonAsync(FrameType.Response, writer =>
+        {
+            writer.WriteNumber("id", id);
+            if (error is { } failure)
+            {
+                writer.WriteStartObject("error");
+                writer.WriteNumber("code", failure.Code);
+                writer.WriteString("message", failure.Message);
+                writer.WriteEndObject();
+            }
+            else
+            {
+                writer.WritePropertyName("result");
+                writer.WriteRawValue(result!);
+            }
+        }, _closed.Token);
 
     private void Finish(Exception reason)
     {
@@ -703,6 +728,10 @@ public static class RemoteHello
                 var chosenCompression = NegotiateCompression(own.Transport?.Compression, theirs.Transport?.Compression);
                 var threshold = Math.Max(own.Transport?.CompressThreshold ?? FrameCodec.DefaultThreshold, theirs.Transport?.CompressThreshold ?? FrameCodec.DefaultThreshold);
                 var maxChunk = Math.Min(own.Transport?.MaxChunkBytes ?? RemoteMethods.StreamChunkBytes, theirs.Transport?.MaxChunkBytes ?? RemoteMethods.StreamChunkBytes);
+                // Larger payloads only when both sides say they take them: an earlier build stops at one secure-channel message.
+                int? maxPayload = own.Transport?.MaxPayloadBytes is { } ownPayload && theirs.Transport?.MaxPayloadBytes is { } theirPayload
+                    ? Math.Min(ownPayload, theirPayload)
+                    : null;
                 negotiatedTransport = new TransportNegotiation
                 {
                     FrameVersion = negotiated,
@@ -710,8 +739,9 @@ public static class RemoteHello
                     CompressThreshold = threshold,
                     MaxChunkBytes = maxChunk,
                     Transports = own.Transport?.Transports,
+                    MaxPayloadBytes = maxPayload,
                 };
-                connection.ConfigureNegotiatedProtocol(negotiated, FrameCodec.ParseKind(chosenCompression), threshold, maxChunk);
+                connection.ConfigureNegotiatedProtocol(negotiated, FrameCodec.ParseKind(chosenCompression), threshold, maxChunk, maxPayload);
             }
 
             received?.Invoke(theirs);
@@ -739,7 +769,8 @@ public static class RemoteHello
                 transport.FrameVersion,
                 FrameCodec.ParseKind(chosen),
                 transport.CompressThreshold ?? FrameCodec.DefaultThreshold,
-                transport.MaxChunkBytes ?? RemoteMethods.StreamChunkBytes);
+                transport.MaxChunkBytes ?? RemoteMethods.StreamChunkBytes,
+                transport.MaxPayloadBytes);
         }
         return answer;
     }

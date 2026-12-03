@@ -126,6 +126,54 @@ public sealed class MobileCloudTests
         Assert.Equal(PairedVia.Account, remembered!.Via);
     }
 
+    [AvaloniaFact]
+    public async Task CloudHost_NewSession_AllowsLaunchingWithoutCoWorkOrWithCoWorkToggledOff()
+    {
+        var workspace = new FakeCloudWorkspace();
+        var cloudHost = new RemoteHost("cloud-dev-1", "Octopus Cloud", HostLink.Relay, isPaired: true)
+        {
+            IsCloud = true,
+            CloudMachineId = "cm_1",
+            CloudState = "running",
+        };
+        var claude = new AgentOption("claude", "Claude Code", "claude", "anthropic", ["host-sonnet"], ["high"]);
+        cloudHost.Agents = [claude];
+        var project = new RemoteProject(cloudHost, "p1", "workspace", "/home/octo/workspace");
+        cloudHost.Projects.Add(project);
+
+        // 1. When CoWork is not bound, CloudProviderRow is hidden and starting a session succeeds.
+        workspace.CloudCoWorkProvider = null;
+        using var vmWithoutCoWork = new NewSessionViewModel(cloudHost, workspace, _ => { });
+        vmWithoutCoWork.Open(project);
+        Assert.True(Phone.Until(() => vmWithoutCoWork.IsOpen), "new session sheet opens");
+        Assert.False(vmWithoutCoWork.ShowCloudProvider);
+        Assert.Equal(["host-sonnet"], vmWithoutCoWork.Models);
+
+        await vmWithoutCoWork.CreateCommand.ExecuteAsync(null);
+        Assert.Null(vmWithoutCoWork.ErrorText);
+        Assert.NotNull(workspace.LastCreatedRequest);
+        Assert.Equal("claude", workspace.LastCreatedRequest!.AgentId);
+
+        // 2. When CoWork is available, user can toggle it off to fall back to the cloud host's own provider & models.
+        workspace.CloudCoWorkProvider = new MobileCloudProviderOption(
+            "cowork-anthropic",
+            "CoWork (Anthropic)",
+            "anthropic",
+            "ANTHROPIC_AUTH_TOKEN",
+            [new MobileCloudModelOption("cowork-opus", "CoWork Opus")]);
+        using var vmWithCoWork = new NewSessionViewModel(cloudHost, workspace, _ => { });
+        vmWithCoWork.Open(project);
+        Assert.True(Phone.Until(() => vmWithCoWork.ShowCloudProvider), "CoWork option appears when bound");
+        Assert.Equal(["CoWork Opus"], vmWithCoWork.Models);
+
+        vmWithCoWork.UseCloudCoWork = false;
+        Assert.Equal(["host-sonnet"], vmWithCoWork.Models);
+
+        await vmWithCoWork.CreateCommand.ExecuteAsync(null);
+        Assert.Null(vmWithCoWork.ErrorText);
+        Assert.Equal(false, workspace.LastCreatedRequest?.UseCoWorkProvider);
+    }
+
     private sealed class FakeSignedInAccount : IAccountSession
     {
         public bool IsSignedIn => true;
@@ -156,6 +204,8 @@ public sealed class MobileCloudTests
         public int ProvisionCount { get; private set; }
         public int WakeCount { get; private set; }
         public int StopCount { get; private set; }
+        public MobileCloudProviderOption? CloudCoWorkProvider { get; set; }
+        public NewSessionRequest? LastCreatedRequest { get; private set; }
 
         public Task<MobileCloudMachine?> ProvisionCloudAsync(string? name = null, CancellationToken cancellationToken = default)
         {
@@ -214,9 +264,18 @@ public sealed class MobileCloudTests
             return Task.CompletedTask;
         }
 
+        public Task<MobileCloudProviderOption?> GetCloudCoWorkProviderAsync(RemoteHost host, string agentId, CancellationToken cancellationToken = default) =>
+            Task.FromResult(host.IsCloud ? CloudCoWorkProvider : null);
         public Task<RemoteHost?> ConnectCloudHostAsync(RemoteHost host, CancellationToken cancellationToken = default) => WakeCloudAsync(host, cancellationToken);
         public Task<AccessOutcome> AccessWithPasswordAsync(RemoteHost host, string password, CancellationToken cancellationToken = default) => Task.FromResult(AccessOutcome.Granted);
-        public Task<RemoteSession> CreateSessionAsync(RemoteProject project, NewSessionRequest request, CancellationToken cancellationToken = default) => throw new NotSupportedException();
+        public Task<RemoteSession> CreateSessionAsync(RemoteProject project, NewSessionRequest request, CancellationToken cancellationToken = default)
+        {
+            LastCreatedRequest = request;
+            return Task.FromResult(new RemoteSession(project, "s1", request.AgentId is not null ? SessionKind.Agent : SessionKind.Terminal, "Claude Code")
+            {
+                AgentId = request.AgentId,
+            });
+        }
         public ITerminalConnectionFactory OpenTerminal(RemoteSession session) => throw new NotSupportedException();
         public Task ClaimSizeAsync(RemoteSession session, int columns, int rows) => Task.CompletedTask;
         public Task ReleaseSizeAsync(RemoteSession session) => Task.CompletedTask;

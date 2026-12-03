@@ -162,6 +162,70 @@ public sealed class BotGroupStoreTests : IDisposable
     }
 
     [Fact]
+    public void A_room_copy_keeps_what_the_room_was_while_the_room_changes_on()
+    {
+        var turn = new BotGroupTurn
+        {
+            OperationId = "op-1",
+            BotId = "b1",
+            Status = BotGroupTurnStatus.Running,
+            HandedOff = ["b2"],
+            ImpactedFiles = [new BotGroupFileChange { Path = "src/A.cs", AddedLines = 1 }],
+        };
+        var room = new BotGroupRoomDocument
+        {
+            GroupId = "grp-copy",
+            NextSequence = 2,
+            Messages = [new BotGroupMessage { Id = "m1", GroupId = "grp-copy", Sequence = 1, Text = "hi", PausedTargetBotIds = ["b3"], Turns = [turn] }],
+            PendingDeliveries = [new BotGroupPendingDelivery { OperationId = "op-1", MessageId = "m1", GroupId = "grp-copy" }],
+        };
+        var before = JsonSerializer.Serialize(room, OctopusJsonContext.FileTypeInfo<BotGroupRoomDocument>());
+
+        var copy = room.Copy();
+        turn.Status = BotGroupTurnStatus.Completed;
+        turn.Reply = "done";
+        turn.HandedOff!.Add("b4");
+        turn.ImpactedFiles![0].AddedLines = 9;
+        turn.ImpactedFiles.Add(new BotGroupFileChange { Path = "src/B.cs" });
+        room.Messages[0].PausedTargetBotIds!.Clear();
+        room.Messages[0].Turns.Add(new BotGroupTurn { OperationId = "op-2" });
+        room.Messages.Add(new BotGroupMessage { Id = "m2", Sequence = 2 });
+        room.PendingDeliveries[0].ContextJson = "[1]";
+        room.PendingDeliveries.Clear();
+        room.NextSequence = 3;
+
+        // Every saved field comes along, and none of the later changes reach the copy.
+        Assert.Equal(before, JsonSerializer.Serialize(copy, OctopusJsonContext.FileTypeInfo<BotGroupRoomDocument>()));
+    }
+
+    [Fact]
+    public async Task A_room_that_keeps_changing_is_still_written_within_seconds()
+    {
+        using var store = new JsonBotGroupStore(Paths());
+        var path = Path.Combine(_dir, "bot-groups", "grp-busy.json");
+        var clock = System.Diagnostics.Stopwatch.StartNew();
+        var sequence = 0;
+        // Changes closer together than the write delay: a pure debounce would never write while they last.
+        while (!File.Exists(path) && clock.Elapsed < TimeSpan.FromSeconds(12))
+        {
+            store.UpdateRoom("grp-busy", room => room.Messages.Add(new BotGroupMessage { Id = $"m{++sequence}", Sequence = sequence, Text = "tick" }));
+            await Task.Delay(100, TestContext.Current.CancellationToken);
+        }
+        Assert.True(File.Exists(path), "A room changed every 100 ms was never written.");
+        var written = JsonSerializer.Deserialize(File.ReadAllText(path), OctopusJsonContext.FileTypeInfo<BotGroupRoomDocument>());
+        Assert.NotEmpty(written!.Messages);
+    }
+
+    [Fact]
+    public void A_big_room_waits_for_a_longer_pause_before_its_whole_rewrite()
+    {
+        Assert.Equal(300, JsonBotGroupStore.WriteDelayFor(0));
+        Assert.Equal(300, JsonBotGroupStore.WriteDelayFor(900 * 1024));
+        Assert.InRange(JsonBotGroupStore.WriteDelayFor(16L * 1024 * 1024), 1000, 1500);
+        Assert.Equal(2000, JsonBotGroupStore.WriteDelayFor(1L << 30));
+    }
+
+    [Fact]
     public void Normalize_DeduplicatesClampsResetsReplyModeTruncatesTitlesAndSortsMessages()
     {
         var longTitle = new string('A', 120);
@@ -446,5 +510,26 @@ public sealed class BotGroupStoreTests : IDisposable
             ],
             decodedMsg.Turns.Select(t => t.Status).ToArray());
         Assert.Single(decodedRoom.PendingDeliveries);
+    }
+
+    [Fact]
+    public void Normalizing_drops_turns_repeating_an_operation_id_up_to_whitespace_in_short_and_long_messages()
+    {
+        static BotGroupTurn Turn(string operationId) => new() { OperationId = operationId };
+        var longTurns = Enumerable.Range(0, 20).Select(i => Turn($"op-{i}")).ToList();
+        longTurns.Insert(7, Turn(" op-3 "));
+        var room = JsonBotGroupStore.NormalizeRoom(new BotGroupRoomDocument
+        {
+            Messages =
+            [
+                new BotGroupMessage { Id = "short", Sequence = 1, Turns = [Turn("op-a"), Turn(" op-a"), Turn("op-b"), Turn("  ")] },
+                new BotGroupMessage { Id = "long", Sequence = 2, Turns = longTurns },
+                new BotGroupMessage { Id = "clean", Sequence = 3, Turns = [Turn("op-x"), Turn("op-y")] },
+            ],
+        }, "g");
+
+        Assert.Equal(["op-a", "op-b"], room.Messages[0].Turns.Select(t => t.OperationId).ToArray());
+        Assert.Equal(Enumerable.Range(0, 20).Select(i => $"op-{i}").ToArray(), room.Messages[1].Turns.Select(t => t.OperationId).ToArray());
+        Assert.Equal(["op-x", "op-y"], room.Messages[2].Turns.Select(t => t.OperationId).ToArray());
     }
 }

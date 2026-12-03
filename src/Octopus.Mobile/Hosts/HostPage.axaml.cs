@@ -1,10 +1,13 @@
 using System.Collections.Specialized;
+using System.ComponentModel;
 using Avalonia;
+using Avalonia.Controls;
 using Avalonia.Threading;
 using Octopus.Mobile.Common;
 using Octopus.Mobile.Localization;
 using Octopus.Mobile.Shell;
 using TKCode.Arc.Mobile;
+using Page = TKCode.Arc.Mobile.Page;
 
 namespace Octopus.Mobile.Hosts;
 
@@ -12,6 +15,7 @@ namespace Octopus.Mobile.Hosts;
 public partial class HostPage : Page, IClosablePage
 {
     private readonly HostViewModel _viewModel;
+    private readonly Control[] _overlayOrder;
     private readonly LongPress _rowLongPress;
     private bool _closed;
 
@@ -19,7 +23,27 @@ public partial class HostPage : Page, IClosablePage
     {
         _viewModel = viewModel;
         InitializeComponent();
+        // Detach hidden sheets and action sheets (preserving XAML NameScope for FindControl/tests) before
+        // DataContext propagates so pushing a HostPage pays zero template/layout cost for closed overlays.
+        _overlayOrder =
+        [
+            AddMenu,
+            NewSheet,
+            ModelSheet,
+            BaseBranchSheet,
+            ExistingBranchSheet,
+            TaskSheet,
+            ManageProjectGroupSheet,
+            DissolveGroupDialog,
+            MoveProjectGroupSheet,
+            NewProjectGroupSheet,
+        ];
+        OverlayStagingHost.Children.Clear();
         DataContext = viewModel;
+        viewModel.PropertyChanged += OnViewModelPropertyChanged;
+        viewModel.NewSession.PropertyChanged += OnNewSessionPropertyChanged;
+        viewModel.GroupEditor.PropertyChanged += OnGroupEditorPropertyChanged;
+        SyncLazyOverlays();
         // ActionSheets take their rows as controls, not from an ItemsSource: rebuilt when options change.
         viewModel.NewSession.Models.CollectionChanged += OnModelsChanged;
         viewModel.NewSession.BaseBranches.CollectionChanged += OnBaseBranchesChanged;
@@ -45,6 +69,9 @@ public partial class HostPage : Page, IClosablePage
     {
         _closed = true;
         _rowLongPress.Dispose();
+        _viewModel.PropertyChanged -= OnViewModelPropertyChanged;
+        _viewModel.NewSession.PropertyChanged -= OnNewSessionPropertyChanged;
+        _viewModel.GroupEditor.PropertyChanged -= OnGroupEditorPropertyChanged;
         _viewModel.NewSession.Models.CollectionChanged -= OnModelsChanged;
         _viewModel.NewSession.BaseBranches.CollectionChanged -= OnBaseBranchesChanged;
         _viewModel.NewSession.AvailableExistingBranches.CollectionChanged -= OnExistingBranchesChanged;
@@ -52,6 +79,67 @@ public partial class HostPage : Page, IClosablePage
         _viewModel.GroupEditor.MoveSheetChanged -= FillMoveGroupActions;
         _viewModel.Host.ProjectGroups.CollectionChanged -= OnProjectGroupsChanged;
         _viewModel.Dispose();
+    }
+
+    private void SyncLazyOverlays()
+    {
+        if (_viewModel.IsAddMenuOpen) LazyOverlay.EnsureMounted(ActiveOverlayHost, AddMenu, _overlayOrder);
+        SyncNewSessionOverlays();
+        SyncGroupEditorOverlays();
+    }
+
+    private void OnViewModelPropertyChanged(object? sender, PropertyChangedEventArgs e)
+    {
+        if (e.PropertyName == nameof(HostViewModel.IsAddMenuOpen) && _viewModel.IsAddMenuOpen)
+        {
+            LazyOverlay.EnsureMounted(ActiveOverlayHost, AddMenu, _overlayOrder);
+        }
+    }
+
+    private void OnNewSessionPropertyChanged(object? sender, PropertyChangedEventArgs e)
+    {
+        switch (e.PropertyName)
+        {
+            case nameof(NewSessionViewModel.IsOpen):
+            case nameof(NewSessionViewModel.IsModelMenuOpen):
+            case nameof(NewSessionViewModel.IsBaseBranchMenuOpen):
+            case nameof(NewSessionViewModel.IsExistingBranchMenuOpen):
+            case nameof(NewSessionViewModel.IsTaskMenuOpen):
+                SyncNewSessionOverlays();
+                break;
+        }
+    }
+
+    private void SyncNewSessionOverlays()
+    {
+        var ns = _viewModel.NewSession;
+        if (ns.IsOpen) LazyOverlay.EnsureMounted(ActiveOverlayHost, NewSheet, _overlayOrder);
+        if (ns.IsModelMenuOpen) LazyOverlay.EnsureMounted(ActiveOverlayHost, ModelSheet, _overlayOrder);
+        if (ns.IsBaseBranchMenuOpen) LazyOverlay.EnsureMounted(ActiveOverlayHost, BaseBranchSheet, _overlayOrder);
+        if (ns.IsExistingBranchMenuOpen) LazyOverlay.EnsureMounted(ActiveOverlayHost, ExistingBranchSheet, _overlayOrder);
+        if (ns.IsTaskMenuOpen) LazyOverlay.EnsureMounted(ActiveOverlayHost, TaskSheet, _overlayOrder);
+    }
+
+    private void OnGroupEditorPropertyChanged(object? sender, PropertyChangedEventArgs e)
+    {
+        switch (e.PropertyName)
+        {
+            case nameof(ProjectGroupEditorViewModel.IsManageOpen):
+            case nameof(ProjectGroupEditorViewModel.IsDissolveConfirmOpen):
+            case nameof(ProjectGroupEditorViewModel.IsMoveSheetOpen):
+            case nameof(ProjectGroupEditorViewModel.IsNewOpen):
+                SyncGroupEditorOverlays();
+                break;
+        }
+    }
+
+    private void SyncGroupEditorOverlays()
+    {
+        var ge = _viewModel.GroupEditor;
+        if (ge.IsManageOpen) LazyOverlay.EnsureMounted(ActiveOverlayHost, ManageProjectGroupSheet, _overlayOrder);
+        if (ge.IsDissolveConfirmOpen) LazyOverlay.EnsureMounted(ActiveOverlayHost, DissolveGroupDialog, _overlayOrder);
+        if (ge.IsMoveSheetOpen) LazyOverlay.EnsureMounted(ActiveOverlayHost, MoveProjectGroupSheet, _overlayOrder);
+        if (ge.IsNewOpen) LazyOverlay.EnsureMounted(ActiveOverlayHost, NewProjectGroupSheet, _overlayOrder);
     }
 
     private bool OnLongPress(StyledElement pressed)

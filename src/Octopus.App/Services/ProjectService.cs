@@ -662,6 +662,97 @@ public sealed class ProjectService(IProjectStore store, PathComparer paths, ISet
         }
     }
 
+    public int RemoveRemoteHostProjects(string hostId, string? fallbackDeviceKey = null)
+    {
+        if (string.IsNullOrWhiteSpace(hostId))
+        {
+            return 0;
+        }
+
+        var normalizedHostId = hostId.Trim();
+        var deviceKey = DeviceKeys.Remote(normalizedHostId);
+        var toRemove = _document.Projects
+            .Where(p => string.Equals(p.RemoteHost, normalizedHostId, StringComparison.Ordinal))
+            .ToList();
+        var removedIds = toRemove.Select(p => p.Id).ToHashSet(StringComparer.Ordinal);
+        var removedLast = _document.LastProjectByDevice.Remove(deviceKey);
+        foreach (var k in _document.LastProjectByDevice.Where(kv => removedIds.Contains(kv.Value)).Select(kv => kv.Key).ToList())
+        {
+            _document.LastProjectByDevice.Remove(k);
+            removedLast = true;
+        }
+        var removedAppearance = _document.DeviceAppearances.Remove(deviceKey);
+        var wasActiveDevice = string.Equals(ActiveDeviceKey, deviceKey, StringComparison.Ordinal);
+
+        if (toRemove.Count == 0 && !removedLast && !removedAppearance && !wasActiveDevice)
+        {
+            return 0;
+        }
+
+        var wasCurrent = _document.ActiveProjectId is { } activeId && removedIds.Contains(activeId);
+        foreach (var project in toRemove)
+        {
+            _document.Projects.Remove(project);
+            foreach (var item in project.Items)
+            {
+                _restored.Remove(item.Id);
+            }
+            if (secrets?.IsAvailable == true && project.RunConfigurations.Count > 0)
+            {
+                foreach (var config in project.RunConfigurations)
+                {
+                    foreach (var key in config.SecretEnvKeys)
+                    {
+                        _ = secrets.DeleteAsync(RunConfigSecrets.SecretServiceName, RunConfigSecrets.SecretName(project.Id, config.Id, key));
+                    }
+                }
+            }
+        }
+
+        var previousActiveId = _document.ActiveProjectId;
+        if (wasActiveDevice)
+        {
+            var nextDevice = string.IsNullOrWhiteSpace(fallbackDeviceKey)
+                ? DeviceKeys.Local
+                : DeviceKeys.Normalize(fallbackDeviceKey);
+            if (string.Equals(nextDevice, deviceKey, StringComparison.Ordinal))
+            {
+                nextDevice = DeviceKeys.Local;
+            }
+            _document.ActiveDeviceKey = nextDevice;
+            var next = PickProjectForDevice(nextDevice);
+            _document.ActiveProjectId = next?.Id;
+            if (next is not null)
+            {
+                _document.LastProjectByDevice[nextDevice] = next.Id;
+            }
+        }
+        else if (wasCurrent)
+        {
+            var next = PickProjectForDevice(ActiveDeviceKey);
+            _document.ActiveProjectId = next?.Id;
+            if (next is not null)
+            {
+                _document.LastProjectByDevice[ActiveDeviceKey] = next.Id;
+            }
+        }
+
+        if (toRemove.Count > 0)
+        {
+            Raise(ProjectChangeKind.Projects, toRemove[0]);
+        }
+        if (wasActiveDevice || removedAppearance || toRemove.Count == 0)
+        {
+            Raise(ProjectChangeKind.Device, Current, save: toRemove.Count == 0);
+        }
+        if (wasCurrent || !string.Equals(previousActiveId, _document.ActiveProjectId, StringComparison.Ordinal))
+        {
+            Raise(ProjectChangeKind.CurrentProject, Current, save: false);
+        }
+
+        return toRemove.Count;
+    }
+
     public void RenameProject(string projectId, string name)
     {
         var project = Find(projectId);
@@ -1368,8 +1459,28 @@ public sealed class ProjectService(IProjectStore store, PathComparer paths, ISet
 
     public ProjectWorkspace AddWorkspace(Project project, ProjectWorkspace workspace)
     {
+        if (workspace.Device is { } device)
+        {
+            // A worktree of another computer: its path is that computer's (kept as it reported it) and it is the
+            // same workspace when it is the same workspace there.
+            var known = ExecutionTargets.FindDeviceWorkspace(project, device.HostId, device.RemoteWorkspaceId);
+            if (known is not null)
+            {
+                var changedDevice = false;
+                if (!string.IsNullOrWhiteSpace(workspace.Branch) && known.Branch != workspace.Branch) { known.Branch = workspace.Branch; changedDevice = true; }
+                if (!string.IsNullOrWhiteSpace(workspace.Path) && known.Path != workspace.Path) { known.Path = workspace.Path; changedDevice = true; }
+                if (workspace.Task is not null) { known.Task = workspace.Task; changedDevice = true; }
+                if (known.Device!.Missing) { known.Device.Missing = false; changedDevice = true; }
+                if (changedDevice) Raise(ProjectChangeKind.Workspaces, project);
+                return known;
+            }
+            if (string.IsNullOrWhiteSpace(workspace.Name)) workspace.Name = workspace.Branch;
+            project.Workspaces.Add(workspace);
+            Raise(ProjectChangeKind.Workspaces, project);
+            return workspace;
+        }
         var full = Path.GetFullPath(workspace.Path);
-        var existing = project.Workspaces.FirstOrDefault(w => paths.Equals(w.Path, full));
+        var existing = project.Workspaces.FirstOrDefault(w => !w.IsOnOtherDevice() && paths.Equals(w.Path, full));
         if (existing is not null)
         {
             var changed = false;
@@ -1408,6 +1519,29 @@ public sealed class ProjectService(IProjectStore store, PathComparer paths, ISet
         {
             item.WorkspaceId = null;
         }
+        Raise(ProjectChangeKind.Workspaces, project);
+    }
+
+    public void SetWorkspaceDeviceMissing(Project project, string workspaceId, bool missing)
+    {
+        if (FindWorkspace(project, workspaceId)?.Device is not { } device || device.Missing == missing) return;
+        device.Missing = missing;
+        Raise(ProjectChangeKind.Workspaces, project);
+    }
+
+    public DeviceRepoBinding? FindDeviceRepo(Project project, string hostId) =>
+        project.DeviceRepos.FirstOrDefault(b => string.Equals(b.HostId, hostId, StringComparison.Ordinal));
+
+    public void SetDeviceRepo(Project project, DeviceRepoBinding binding)
+    {
+        project.DeviceRepos.RemoveAll(b => string.Equals(b.HostId, binding.HostId, StringComparison.Ordinal));
+        project.DeviceRepos.Add(binding);
+        Raise(ProjectChangeKind.Workspaces, project);
+    }
+
+    public void RemoveDeviceRepo(Project project, string hostId)
+    {
+        if (project.DeviceRepos.RemoveAll(b => string.Equals(b.HostId, hostId, StringComparison.Ordinal)) == 0) return;
         Raise(ProjectChangeKind.Workspaces, project);
     }
 
@@ -1677,7 +1811,7 @@ public sealed class ProjectService(IProjectStore store, PathComparer paths, ISet
         if (!string.IsNullOrWhiteSpace(project.Path)) yield return project.Path;
         foreach (var workspace in project.Workspaces)
         {
-            if (!string.IsNullOrWhiteSpace(workspace.Path)) yield return workspace.Path;
+            if (!workspace.IsOnOtherDevice() && !string.IsNullOrWhiteSpace(workspace.Path)) yield return workspace.Path;
         }
     }
 

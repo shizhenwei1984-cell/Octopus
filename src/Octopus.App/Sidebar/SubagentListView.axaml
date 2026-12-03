@@ -74,12 +74,9 @@
                 <TextBlock Grid.Column="1" Text="{Binding FinishedText}" VerticalAlignment="Center"
                            FontSize="{arc:ArcDesignTokenResource TypeSM}"
                            Foreground="{arc:ArcDesignTokenResource TextMuted}" />
-                <Panel Grid.Column="2" VerticalAlignment="Center">
-                    <lucide:LucideIcon Kind="ChevronDown" Size="12" IsVisible="{Binding IsFoldOpen}"
-                                       Foreground="{arc:ArcDesignTokenResource TextMuted}" />
-                    <lucide:LucideIcon Kind="ChevronRight" Size="12" IsVisible="{Binding !IsFoldOpen}"
-                                       Foreground="{arc:ArcDesignTokenResource TextMuted}" />
-                </Panel>
+                <lucide:LucideIcon Grid.Column="2" Classes="disclosure-chevron" Classes.expanded="{Binding IsFoldOpen}"
+                                   Kind="ChevronDown" Size="12" VerticalAlignment="Center"
+                                   Foreground="{arc:ArcDesignTokenResource TextMuted}" />
             </Grid>
         </Button>
         <ItemsControl ItemsSource="{Binding VisibleFinished}" ItemTemplate="{StaticResource SubagentCard}"

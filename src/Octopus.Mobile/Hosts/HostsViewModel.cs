@@ -34,6 +34,10 @@ public sealed partial class HostsViewModel : ObservableObject, IDisposable
     private readonly List<RemoteHost> _watchedHosts = [];
     private readonly List<RemoteProject> _watchedProjects = [];
     private readonly List<RemoteSession> _watchedSessions = [];
+    private readonly Dictionary<RemoteHost, HostRowViewModel> _hostRows = [];
+    private readonly Dictionary<RemoteSession, ActivitySessionRowViewModel> _activityRows = [];
+    private readonly Dictionary<RemoteHost, DeviceSwitcherRowViewModel> _deviceSwitcherRows = [];
+    private readonly Dictionary<string, WorkspaceQuickChipViewModel> _quickChips = new(StringComparer.Ordinal);
     private string? _activeWorkspaceHostId;
     private bool _disposed;
 
@@ -868,8 +872,9 @@ public sealed partial class HostsViewModel : ObservableObject, IDisposable
     {
         UnwatchAll();
         WatchAll();
-        RebuildHosts();
-        RebuildActivity();
+        RebuildHosts(updateWorkspace: false);
+        RebuildActivity(updateWorkspace: false);
+        RebuildActiveWorkspace();
     }
 
     private void WatchAll()
@@ -906,18 +911,44 @@ public sealed partial class HostsViewModel : ObservableObject, IDisposable
         _watchedSessions.Clear();
     }
 
-    private void RebuildHosts()
+    private void OpenHostRow(RemoteHost host)
     {
-        foreach (var row in Online.Concat(Offline).Concat(Unpaired)) row.Dispose();
-        Online.Clear();
-        Offline.Clear();
-        Unpaired.Clear();
+        // Offline desktop hosts are informational only, whereas a hibernated Octopus Cloud host wakes on tap.
+        if (!host.IsOnline)
+        {
+            if (host.IsCloudHibernated) WakeAndOpenCloudHost(host);
+            return;
+        }
+        if (host.IsPaired) _navigator.ShowHost(host);
+        else if (host.IsCloud) ConnectAndOpenCloudHost(host);
+        else GetIn(host);
+    }
+
+    private void RebuildHosts(bool updateWorkspace = true)
+    {
+        var nextOnline = new List<HostRowViewModel>();
+        var nextOffline = new List<HostRowViewModel>();
+        var nextUnpaired = new List<HostRowViewModel>();
+        var seen = new HashSet<RemoteHost>();
         foreach (var host in _workspace.Hosts)
         {
-            // Offline desktop hosts are informational only, whereas a hibernated Octopus Cloud host wakes on tap.
-            if (!host.IsOnline) Offline.Add(new HostRowViewModel(host, host.IsCloudHibernated ? WakeAndOpenCloudHost : _ => { }));
-            else if (host.IsPaired) Online.Add(new HostRowViewModel(host, _navigator.ShowHost));
-            else Unpaired.Add(new HostRowViewModel(host, host.IsCloud ? ConnectAndOpenCloudHost : GetIn));
+            seen.Add(host);
+            if (!_hostRows.TryGetValue(host, out var row))
+            {
+                row = new HostRowViewModel(host, OpenHostRow);
+                _hostRows[host] = row;
+            }
+            if (!host.IsOnline) nextOffline.Add(row);
+            else if (host.IsPaired) nextOnline.Add(row);
+            else nextUnpaired.Add(row);
+        }
+        MobileCollectionSync.SyncByReference(Online, nextOnline);
+        MobileCollectionSync.SyncByReference(Offline, nextOffline);
+        MobileCollectionSync.SyncByReference(Unpaired, nextUnpaired);
+        foreach (var host in _hostRows.Keys.Where(h => !seen.Contains(h)).ToList())
+        {
+            _hostRows[host].Dispose();
+            _hostRows.Remove(host);
         }
         HasOnline = Online.Count > 0;
         HasOffline = Offline.Count > 0;
@@ -925,7 +956,7 @@ public sealed partial class HostsViewModel : ObservableObject, IDisposable
         IsEmpty = _workspace.Hosts.Count == 0;
         OnPropertyChanged(nameof(AccountHostSummary));
         OnPropertyChanged(nameof(CanSwitchDevices));
-        RebuildActiveWorkspace();
+        if (updateWorkspace) RebuildActiveWorkspace();
     }
 
     private void RebuildActiveWorkspace()
@@ -939,38 +970,87 @@ public sealed partial class HostsViewModel : ObservableObject, IDisposable
         ActiveWorkspaceHost = chosen;
         OnPropertyChanged(nameof(ActiveWorkspaceHostSubtitle));
 
-        DeviceSwitcherRows.Clear();
+        var nextSwitchers = new List<DeviceSwitcherRowViewModel>(onlineHosts.Count);
+        var seenSwitchers = new HashSet<RemoteHost>();
         foreach (var h in onlineHosts)
         {
-            DeviceSwitcherRows.Add(new DeviceSwitcherRowViewModel(h, ReferenceEquals(h, chosen), SelectActiveWorkspaceHost));
+            seenSwitchers.Add(h);
+            var isSelected = ReferenceEquals(h, chosen);
+            if (!_deviceSwitcherRows.TryGetValue(h, out var row))
+            {
+                row = new DeviceSwitcherRowViewModel(h, isSelected, SelectActiveWorkspaceHost);
+                _deviceSwitcherRows[h] = row;
+            }
+            else
+            {
+                row.Update(isSelected);
+            }
+            nextSwitchers.Add(row);
+        }
+        MobileCollectionSync.SyncByReference(DeviceSwitcherRows, nextSwitchers);
+        foreach (var host in _deviceSwitcherRows.Keys.Where(h => !seenSwitchers.Contains(h)).ToList())
+        {
+            _deviceSwitcherRows.Remove(host);
         }
 
-        WorkspaceQuickChips.Clear();
+        var nextChips = new List<WorkspaceQuickChipViewModel>();
+        var seenChips = new HashSet<string>(StringComparer.Ordinal);
         if (chosen is not null)
         {
             foreach (var group in chosen.ProjectGroups)
             {
-                var members = chosen.Projects.Where(p => string.Equals(p.GroupId, group.Id, StringComparison.Ordinal)).ToList();
-                var activeCount = members.Sum(p => p.Sessions.Count(s => s.Activity != SessionActivity.Idle));
-                var targetHost = chosen;
-                WorkspaceQuickChips.Add(new WorkspaceQuickChipViewModel(
-                    group.Name,
-                    string.IsNullOrWhiteSpace(group.Color) ? ProjectGroupEditorViewModel.Palette[0] : group.Color,
-                    activeCount,
-                    isGroup: true,
-                    () => _navigator.ShowHost(targetHost)));
+                var key = $"{chosen.Id}\0G\0{group.Id}";
+                seenChips.Add(key);
+                var activeCount = 0;
+                foreach (var p in chosen.Projects)
+                {
+                    if (!string.Equals(p.GroupId, group.Id, StringComparison.Ordinal)) continue;
+                    foreach (var s in p.Sessions)
+                    {
+                        if (s.Activity != SessionActivity.Idle) activeCount++;
+                    }
+                }
+                var color = string.IsNullOrWhiteSpace(group.Color) ? ProjectGroupEditorViewModel.Palette[0] : group.Color;
+                if (!_quickChips.TryGetValue(key, out var chip))
+                {
+                    var targetHost = chosen;
+                    chip = new WorkspaceQuickChipViewModel(key, group.Name, color, activeCount, isGroup: true, () => _navigator.ShowHost(targetHost));
+                    _quickChips[key] = chip;
+                }
+                else
+                {
+                    chip.Update(group.Name, color, activeCount);
+                }
+                nextChips.Add(chip);
             }
-            foreach (var project in chosen.Projects.Take(8))
+            var shownProjects = 0;
+            foreach (var project in chosen.Projects)
             {
-                var p = project;
-                var activeCount = p.Sessions.Count(s => s.Activity != SessionActivity.Idle);
-                WorkspaceQuickChips.Add(new WorkspaceQuickChipViewModel(
-                    p.Name,
-                    p.Color,
-                    activeCount,
-                    isGroup: false,
-                    () => _navigator.ShowProjectHub(p)));
+                if (shownProjects++ >= 8) break;
+                var key = $"{chosen.Id}\0P\0{project.Id}";
+                seenChips.Add(key);
+                var activeCount = 0;
+                foreach (var s in project.Sessions)
+                {
+                    if (s.Activity != SessionActivity.Idle) activeCount++;
+                }
+                if (!_quickChips.TryGetValue(key, out var chip))
+                {
+                    var p = project;
+                    chip = new WorkspaceQuickChipViewModel(key, p.Name, p.Color, activeCount, isGroup: false, () => _navigator.ShowProjectHub(p));
+                    _quickChips[key] = chip;
+                }
+                else
+                {
+                    chip.Update(project.Name, project.Color, activeCount);
+                }
+                nextChips.Add(chip);
             }
+        }
+        MobileCollectionSync.SyncByReference(WorkspaceQuickChips, nextChips);
+        foreach (var key in _quickChips.Keys.Where(k => !seenChips.Contains(k)).ToList())
+        {
+            _quickChips.Remove(key);
         }
         OnPropertyChanged(nameof(HasWorkspaceQuickChips));
     }
@@ -989,11 +1069,11 @@ public sealed partial class HostsViewModel : ObservableObject, IDisposable
         else _navigator.ShowPairing(host);
     }
 
-    private void RebuildActivity()
+    private void RebuildActivity(bool updateWorkspace = true)
     {
-        foreach (var row in AttentionSessions.Concat(WorkingSessions)) row.Dispose();
-        AttentionSessions.Clear();
-        WorkingSessions.Clear();
+        var nextAttention = new List<ActivitySessionRowViewModel>();
+        var nextWorking = new List<ActivitySessionRowViewModel>();
+        var seen = new HashSet<RemoteSession>();
         foreach (var host in _workspace.Hosts)
         {
             if (!host.IsPaired || !host.IsOnline) continue;
@@ -1003,14 +1083,23 @@ public sealed partial class HostsViewModel : ObservableObject, IDisposable
                 {
                     if (session.Activity is SessionActivity.Waiting or SessionActivity.Error)
                     {
-                        AttentionSessions.Add(new ActivitySessionRowViewModel(session, _navigator.ShowSession));
+                        seen.Add(session);
+                        nextAttention.Add(GetOrCreateActivityRow(session));
                     }
                     else if (session.Activity == SessionActivity.Working)
                     {
-                        WorkingSessions.Add(new ActivitySessionRowViewModel(session, _navigator.ShowSession));
+                        seen.Add(session);
+                        nextWorking.Add(GetOrCreateActivityRow(session));
                     }
                 }
             }
+        }
+        MobileCollectionSync.SyncByReference(AttentionSessions, nextAttention);
+        MobileCollectionSync.SyncByReference(WorkingSessions, nextWorking);
+        foreach (var session in _activityRows.Keys.Where(s => !seen.Contains(s)).ToList())
+        {
+            _activityRows[session].Dispose();
+            _activityRows.Remove(session);
         }
         HasAttention = AttentionSessions.Count > 0;
         HasWorking = WorkingSessions.Count > 0;
@@ -1019,18 +1108,34 @@ public sealed partial class HostsViewModel : ObservableObject, IDisposable
         OnPropertyChanged(nameof(ActivityTabBadge));
         OnPropertyChanged(nameof(ActivityTabBadgeCount));
         OnPropertyChanged(nameof(IsActivityAllClear));
-        RebuildActiveWorkspace();
+        if (updateWorkspace) RebuildActiveWorkspace();
+    }
+
+    private ActivitySessionRowViewModel GetOrCreateActivityRow(RemoteSession session)
+    {
+        if (!_activityRows.TryGetValue(session, out var row))
+        {
+            row = new ActivitySessionRowViewModel(session, _navigator.ShowSession);
+            _activityRows[session] = row;
+        }
+        return row;
     }
 
     private void ClearRows()
     {
-        foreach (var row in Online.Concat(Offline).Concat(Unpaired)) row.Dispose();
-        foreach (var row in AttentionSessions.Concat(WorkingSessions)) row.Dispose();
+        foreach (var row in _hostRows.Values) row.Dispose();
+        foreach (var row in _activityRows.Values) row.Dispose();
+        _hostRows.Clear();
+        _activityRows.Clear();
+        _deviceSwitcherRows.Clear();
+        _quickChips.Clear();
         Online.Clear();
         Offline.Clear();
         Unpaired.Clear();
         AttentionSessions.Clear();
         WorkingSessions.Clear();
+        DeviceSwitcherRows.Clear();
+        WorkspaceQuickChips.Clear();
     }
 }
 
@@ -1075,7 +1180,39 @@ public sealed partial class ActivitySessionRowViewModel : ObservableObject, IDis
 
     public void Dispose() => Session.PropertyChanged -= OnSessionChanged;
 
-    private void OnSessionChanged(object? sender, PropertyChangedEventArgs e) => OnPropertyChanged(string.Empty);
+    private void OnSessionChanged(object? sender, PropertyChangedEventArgs e)
+    {
+        switch (e.PropertyName)
+        {
+            case nameof(RemoteSession.Title):
+                OnPropertyChanged(nameof(Title));
+                break;
+            case nameof(RemoteSession.Preview):
+                OnPropertyChanged(nameof(Preview));
+                OnPropertyChanged(nameof(HasPreview));
+                break;
+            case nameof(RemoteSession.WorkspaceBranch):
+            case nameof(RemoteSession.ParentItemId):
+            case nameof(RemoteSession.OriginDevice):
+            case nameof(RemoteSession.OriginSession):
+                OnPropertyChanged(nameof(ContextLine));
+                break;
+            case nameof(RemoteSession.WorkspaceTaskKey):
+                OnPropertyChanged(nameof(WorkspaceTaskKey));
+                OnPropertyChanged(nameof(HasWorkspaceTask));
+                break;
+            case nameof(RemoteSession.Activity):
+                OnPropertyChanged(nameof(IsWaiting));
+                OnPropertyChanged(nameof(IsWorking));
+                OnPropertyChanged(nameof(IsError));
+                OnPropertyChanged(nameof(HasStatus));
+                OnPropertyChanged(nameof(StatusText));
+                break;
+            case null or "":
+                OnPropertyChanged(string.Empty);
+                break;
+        }
+    }
 }
 
 /// <summary>One computer in the list: how it is reached, and how many of its sessions wait, failed or work.</summary>
@@ -1089,7 +1226,7 @@ public sealed partial class HostRowViewModel : ObservableObject, IDisposable
     {
         Host = host;
         _open = open;
-        host.PropertyChanged += OnChanged;
+        host.PropertyChanged += OnHostChanged;
         host.Projects.CollectionChanged += OnStructureChanged;
         Watch();
     }
@@ -1179,7 +1316,7 @@ public sealed partial class HostRowViewModel : ObservableObject, IDisposable
 
     public void Dispose()
     {
-        Host.PropertyChanged -= OnChanged;
+        Host.PropertyChanged -= OnHostChanged;
         Host.Projects.CollectionChanged -= OnStructureChanged;
         Unwatch();
     }
@@ -1192,7 +1329,7 @@ public sealed partial class HostRowViewModel : ObservableObject, IDisposable
             _projects.Add(project);
             foreach (var session in project.Sessions)
             {
-                session.PropertyChanged += OnChanged;
+                session.PropertyChanged += OnSessionChanged;
                 _sessions.Add(session);
             }
         }
@@ -1201,7 +1338,7 @@ public sealed partial class HostRowViewModel : ObservableObject, IDisposable
     private void Unwatch()
     {
         foreach (var project in _projects) project.Sessions.CollectionChanged -= OnStructureChanged;
-        foreach (var session in _sessions) session.PropertyChanged -= OnChanged;
+        foreach (var session in _sessions) session.PropertyChanged -= OnSessionChanged;
         _projects.Clear();
         _sessions.Clear();
     }
@@ -1213,10 +1350,22 @@ public sealed partial class HostRowViewModel : ObservableObject, IDisposable
         OnPropertyChanged(string.Empty);
     }
 
-    private void OnChanged(object? sender, PropertyChangedEventArgs e)
+    private void OnHostChanged(object? sender, PropertyChangedEventArgs e)
     {
         OnPropertyChanged(string.Empty);
         OpenCommand.NotifyCanExecuteChanged();
+    }
+
+    private void OnSessionChanged(object? sender, PropertyChangedEventArgs e)
+    {
+        // Only session Activity affects the host row's Waiting/Error/Working pill counts; ignore high-frequency Preview/Title updates.
+        if (!string.IsNullOrEmpty(e.PropertyName) && e.PropertyName != nameof(RemoteSession.Activity)) return;
+        OnPropertyChanged(nameof(IsWaiting));
+        OnPropertyChanged(nameof(IsError));
+        OnPropertyChanged(nameof(IsWorking));
+        OnPropertyChanged(nameof(HasPill));
+        OnPropertyChanged(nameof(IsIdle));
+        OnPropertyChanged(nameof(PillText));
     }
 }
 

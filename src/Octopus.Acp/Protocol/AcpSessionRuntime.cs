@@ -37,6 +37,8 @@ public sealed record AcpSessionInfoUpdatedEvent(AcpSessionInfoUpdate Info) : Acp
 public sealed record AcpElicitationCompletedEvent(string ElicitationId) : AcpRuntimeEvent;
 public sealed record AcpCompactionEvent(AcpCompactionUpdate Update) : AcpRuntimeEvent;
 public sealed record AcpCursorUpdatedEvent(AcpCursorUpdate Cursor) : AcpRuntimeEvent;
+/// <summary>Signals that a new <c>session/load</c> attempt is starting and any buffered replay events from a failed prior attempt (e.g. pre-auth replay) should be discarded.</summary>
+public sealed record AcpReplayResetEvent() : AcpRuntimeEvent;
 public sealed record AcpDiagnosticEvent(string Message) : AcpRuntimeEvent;
 public sealed record AcpClosedEvent(Exception Reason) : AcpRuntimeEvent;
 
@@ -53,6 +55,8 @@ public sealed class AcpSessionRuntimeOptions
     public bool EnableTerminalAuth { get; init; } = true;
     public string? AgentVersion { get; init; }
     public TimeSpan InitializeTimeout { get; init; } = TimeSpan.FromSeconds(60);
+    /// <summary>Retry delays when <c>session/load</c> fails because another client/process still holds an active writer lock.</summary>
+    public IReadOnlyList<TimeSpan>? SessionBusyRetryDelays { get; init; }
     public IReadOnlyDictionary<string, string> Environment { get; init; } = new Dictionary<string, string>();
     public IReadOnlyList<AcpMcpServerConfig> McpServers { get; init; } = [];
     public IAcpFileSystemHandler? FileSystemHandler { get; init; }
@@ -243,27 +247,57 @@ public sealed class AcpSessionRuntime : IAsyncDisposable
                 baseParams["additionalDirectories"] = dirs;
             }
 
+            string? resumeFallbackReason = null;
             if (!string.IsNullOrWhiteSpace(resumeSessionId))
             {
                 var tryResumeAfterLoad = true;
                 if (init.AgentCapabilities.LoadSession)
                 {
-                    var loadParams = (JsonObject)baseParams.DeepClone();
-                    loadParams["sessionId"] = resumeSessionId;
-                    _isLoadingHistory = true;
-                    try
+                    var retryDelays = _options.SessionBusyRetryDelays ?? DefaultSessionBusyRetryDelays;
+                    var attempt = 0;
+                    while (true)
                     {
-                        var loaded = await _peer.RequestAsync("session/load", loadParams, TimeSpan.FromSeconds(60), cancellationToken).ConfigureAwait(false);
-                        return AcpProtocolParser.ParseSessionStart("load", resumeSessionId, loaded);
+                        var loadParams = (JsonObject)baseParams.DeepClone();
+                        loadParams["sessionId"] = resumeSessionId;
+                        Emit(new AcpReplayResetEvent { IsReplay = true, SessionId = resumeSessionId });
+                        _isLoadingHistory = true;
+                        try
+                        {
+                            var loaded = await _peer.RequestAsync("session/load", loadParams, TimeSpan.FromSeconds(60), cancellationToken).ConfigureAwait(false);
+                            return AcpProtocolParser.ParseSessionStart("load", resumeSessionId, loaded);
+                        }
+                        catch (AcpRpcException ex) when (!_options.Dialect.IsAuthenticationRequired(ex))
+                        {
+                            if (IsSessionBusyError(ex))
+                            {
+                                if (attempt < retryDelays.Count && !_peer.IsClosed)
+                                {
+                                    var delay = retryDelays[attempt++];
+                                    Emit(new AcpDiagnosticEvent(
+                                        $"session/load reported active writer for '{resumeSessionId}'; retrying ({attempt}/{retryDelays.Count})..."));
+                                    if (delay > TimeSpan.Zero)
+                                    {
+                                        await Task.Delay(delay, cancellationToken).ConfigureAwait(false);
+                                    }
+                                    continue;
+                                }
+                                throw EnrichRpcError(ex);
+                            }
+                            if (IsNonFallbackLoadError(ex))
+                            {
+                                throw EnrichRpcError(ex);
+                            }
+
+                            var detail = ExtractDetailedErrorMessage(ex);
+                            resumeFallbackReason = detail;
+                            Emit(new AcpDiagnosticEvent($"session/load failed for '{resumeSessionId}' ({detail}); falling back."));
+                            // Only try session/resume when the agent rejected the method itself; a missing/stale session id
+                            // would fail session/resume as well and should start fresh via session/new.
+                            tryResumeAfterLoad = ex.Code == -32601;
+                            break;
+                        }
+                        finally { _isLoadingHistory = false; }
                     }
-                    catch (AcpRpcException ex) when (!_options.Dialect.IsAuthenticationRequired(ex))
-                    {
-                        Emit(new AcpDiagnosticEvent($"session/load failed for '{resumeSessionId}' ({ex.Message}); falling back."));
-                        // Only try session/resume when the agent rejected the method itself; a missing/stale session id
-                        // would fail session/resume as well and should start fresh via session/new.
-                        tryResumeAfterLoad = ex.Code == -32601;
-                    }
-                    finally { _isLoadingHistory = false; }
                 }
                 if (tryResumeAfterLoad && init.AgentCapabilities.SessionCapabilities.SupportsResume)
                 {
@@ -276,13 +310,21 @@ public sealed class AcpSessionRuntime : IAsyncDisposable
                     }
                     catch (AcpRpcException ex) when (!_options.Dialect.IsAuthenticationRequired(ex))
                     {
-                        Emit(new AcpDiagnosticEvent($"session/resume failed for '{resumeSessionId}' ({ex.Message}); falling back to session/new."));
+                        if (IsSessionBusyError(ex) || IsNonFallbackLoadError(ex))
+                        {
+                            throw EnrichRpcError(ex);
+                        }
+                        var detail = ExtractDetailedErrorMessage(ex);
+                        resumeFallbackReason = detail;
+                        Emit(new AcpDiagnosticEvent($"session/resume failed for '{resumeSessionId}' ({detail}); falling back to session/new."));
                     }
                 }
             }
 
             var created = await _peer.RequestAsync("session/new", baseParams, TimeSpan.FromSeconds(60), cancellationToken).ConfigureAwait(false);
-            return AcpProtocolParser.ParseSessionStart("new", null, created);
+            var startedNew = AcpProtocolParser.ParseSessionStart("new", null, created);
+            startedNew.ResumeFallbackReason = resumeFallbackReason;
+            return startedNew;
         }
 
         AcpSessionStartResult started;
@@ -1223,6 +1265,94 @@ public sealed class AcpSessionRuntime : IAsyncDisposable
                 break;
             }
         }
+    }
+
+    private static readonly TimeSpan[] DefaultSessionBusyRetryDelays =
+    [
+        TimeSpan.FromMilliseconds(400),
+        TimeSpan.FromMilliseconds(800),
+        TimeSpan.FromMilliseconds(1200),
+    ];
+
+    private static bool IsSessionBusyError(AcpRpcException ex)
+    {
+        if (ex.Code == -32015)
+        {
+            return true;
+        }
+        if (ex.ErrorData is { ValueKind: JsonValueKind.Object } data)
+        {
+            var reason = AcpProtocolParser.TryStr(data, "reason");
+            if (string.Equals(reason, "thread_active_writer", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(reason, "session_locked", StringComparison.OrdinalIgnoreCase))
+            {
+                return true;
+            }
+            var cognitionKind = AcpProtocolParser.TryStr(data, "cognition.ai/errorKind");
+            if (string.Equals(cognitionKind, "session_locked", StringComparison.OrdinalIgnoreCase))
+            {
+                return true;
+            }
+            var details = AcpProtocolParser.TryStr(data, "details");
+            if (!string.IsNullOrEmpty(details)
+                && (details.Contains("already has an active writer", StringComparison.OrdinalIgnoreCase)
+                    || details.Contains("already open in another process", StringComparison.OrdinalIgnoreCase)))
+            {
+                return true;
+            }
+        }
+        return ex.Message.Contains("already has an active writer", StringComparison.OrdinalIgnoreCase)
+            || ex.Message.Contains("in use by another Codex client", StringComparison.OrdinalIgnoreCase)
+            || ex.Message.Contains("already open in another process", StringComparison.OrdinalIgnoreCase)
+            || ex.Message.Contains("session is locked", StringComparison.OrdinalIgnoreCase);
+    }
+
+    private static bool IsNonFallbackLoadError(AcpRpcException ex)
+    {
+        string? details = null;
+        if (ex.ErrorData is { ValueKind: JsonValueKind.Object } data)
+        {
+            var reason = AcpProtocolParser.TryStr(data, "reason");
+            if (string.Equals(reason, "archived", StringComparison.OrdinalIgnoreCase))
+            {
+                return true;
+            }
+            details = AcpProtocolParser.TryStr(data, "details");
+        }
+        var combined = string.IsNullOrEmpty(details) ? ex.Message : $"{ex.Message} {details}";
+        return combined.Contains("model provider", StringComparison.OrdinalIgnoreCase)
+            && combined.Contains("no longer configured", StringComparison.OrdinalIgnoreCase);
+    }
+
+    private static string ExtractDetailedErrorMessage(AcpRpcException ex)
+    {
+        if (ex.ErrorData is { ValueKind: JsonValueKind.Object } data)
+        {
+            var details = AcpProtocolParser.TryStr(data, "details");
+            if (!string.IsNullOrWhiteSpace(details))
+            {
+                if (string.IsNullOrWhiteSpace(ex.Message)
+                    || string.Equals(ex.Message, "Internal error", StringComparison.OrdinalIgnoreCase)
+                    || string.Equals(ex.Message, "Invalid request", StringComparison.OrdinalIgnoreCase)
+                    || string.Equals(ex.Message, "ACP RPC error", StringComparison.OrdinalIgnoreCase))
+                {
+                    return details.Trim();
+                }
+                if (!ex.Message.Contains(details, StringComparison.OrdinalIgnoreCase))
+                {
+                    return $"{ex.Message} ({details.Trim()})";
+                }
+            }
+        }
+        return ex.Message;
+    }
+
+    private static AcpRpcException EnrichRpcError(AcpRpcException ex)
+    {
+        var detailed = ExtractDetailedErrorMessage(ex);
+        return string.Equals(detailed, ex.Message, StringComparison.Ordinal)
+            ? ex
+            : new AcpRpcException(ex.Code, detailed, ex.ErrorData);
     }
 
     private void Emit(AcpRuntimeEvent evt)

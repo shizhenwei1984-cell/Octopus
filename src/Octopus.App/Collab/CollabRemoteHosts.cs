@@ -1,5 +1,6 @@
 using System.Runtime.CompilerServices;
 using Octopus.App.Remote;
+using Octopus.Core.Projects;
 using Octopus.Remote.Client;
 using Octopus.Remote.Protocol;
 
@@ -18,7 +19,26 @@ public interface ICollabRemoteHosts
 
     /// <summary>Asks the sidebar to bring that host's projects in line (a delegate was started there).</summary>
     void RequestSync(string hostId);
+
+    /// <summary>Paired desktop computers, with whether they are connected and the agents they offered when last connected.</summary>
+    IReadOnlyList<Tools.CollabDeviceInfo> ListDevices() => [];
+
+    /// <summary>
+    /// Makes a branch workspace of the local <paramref name="project"/> on <paramref name="hostId"/> for a delegate:
+    /// branch <paramref name="branch"/> from the HEAD of <paramref name="baseDirectory"/> here (commits the device lacks
+    /// are sent), and the model source the agent should start with there (design/27 §7.4, D4).
+    /// </summary>
+    Task<CollabDeviceWorkspace> PrepareDeviceWorkspaceAsync(
+        Project project, string hostId, string agentId, string branch, string baseDirectory, CancellationToken ct) =>
+        throw new NotSupportedException("Branch workspaces on other computers are not available.");
 }
+
+/// <summary>A branch workspace made on another computer for a delegate, recorded in the local project.</summary>
+public sealed record CollabDeviceWorkspace(
+    ProjectWorkspace Workspace,
+    string BaseCommit,
+    LlmTunnelProviderMessage? TunnelProvider,
+    string? BackendRef);
 
 /// <summary>One paired host, as far as the collaboration bus uses it.</summary>
 public interface ICollabRemoteHost
@@ -59,8 +79,34 @@ public interface ICollabRemoteHost
 }
 
 /// <summary>The real hosts: the desktop's device-side connections (<see cref="RemoteClientRuntime"/>).</summary>
-public sealed class RuntimeCollabRemoteHosts(RemoteClientRuntime runtime, RemoteProjects? projects) : ICollabRemoteHosts
+public sealed class RuntimeCollabRemoteHosts(
+    RemoteClientRuntime runtime,
+    RemoteProjects? projects,
+    Octopus.App.Services.Workspaces.IDeviceWorkspaceOperations? devices = null) : ICollabRemoteHosts
 {
+    public IReadOnlyList<Tools.CollabDeviceInfo> ListDevices() =>
+    [
+        .. runtime.Hosts.Peers
+            .Where(p => p.Kind == Octopus.Remote.Security.DeviceKind.Desktop)
+            .Select(p => new Tools.CollabDeviceInfo(
+                p.Id,
+                p.Name,
+                runtime.StateOf(p.Id) == RemoteHostState.Connected,
+                [.. runtime.AgentsOf(p.Id).Select(a => new Tools.CollabDeviceAgentInfo(a.Id, a.Name, a.IsDefault))])),
+    ];
+
+    public async Task<CollabDeviceWorkspace> PrepareDeviceWorkspaceAsync(
+        Project project, string hostId, string agentId, string branch, string baseDirectory, CancellationToken ct)
+    {
+        if (devices is null || projects is null) throw new NotSupportedException("Branch workspaces on other computers are not available.");
+        var made = await devices.CreateDelegatedAsync(project, hostId, branch, baseDirectory, ct).ConfigureAwait(false);
+        if (made is not { Succeeded: true, Workspace: { } workspace }) throw new InvalidOperationException(made.Error ?? "The branch workspace could not be made.");
+        var client = await runtime.ConnectAsync(hostId).WaitAsync(ct).ConfigureAwait(false);
+        var backend = projects.DeviceBackend(project, hostId, agentId, client);
+        var tunnel = projects.TunnelProviderFor(hostId, client, backend);
+        return new CollabDeviceWorkspace(workspace, workspace.InitialHead ?? "", tunnel, tunnel is null ? null : backend);
+    }
+
     // One adapter per live client, so every remote session of a host shares one AcpUpdated subscription.
     private readonly ConditionalWeakTable<RemoteHostClient, ClientAdapter> _adapters = new();
 

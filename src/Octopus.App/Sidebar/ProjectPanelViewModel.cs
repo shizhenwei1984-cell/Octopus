@@ -60,6 +60,8 @@ public sealed partial class ProjectPanelViewModel : ObservableObject, IRecipient
     private bool _moving;
     private bool _isActive = true;
     private bool _dirty;
+    private bool _collabRefreshQueued;
+    private bool _disposed;
     private int _gitCheckVersion;
     private string? _gitCheckedProjectId;
     private string? _gitCheckedProjectPath;
@@ -145,10 +147,20 @@ public sealed partial class ProjectPanelViewModel : ObservableObject, IRecipient
 
     private string _agentProfileSignature = "";
 
+    // One delegation raises a burst of these (the caller, the target, everyone in the threads they share), and each
+    // badge refresh walks every row: the burst becomes one walk, after input and rendering.
     private void OnCollabChanged(string? itemId) => UiContext.Run(() =>
     {
         if (!_isActive) { _dirty = true; return; }
-        RefreshCollabBadges();
+        if (_collabRefreshQueued) return;
+        _collabRefreshQueued = true;
+        UiContext.PostToUi(() =>
+        {
+            _collabRefreshQueued = false;
+            if (_disposed) return;
+            if (!_isActive) { _dirty = true; return; }
+            RefreshCollabBadges();
+        }, Avalonia.Threading.DispatcherPriority.Background);
     });
     private void OnDevicesChanged(object? sender, EventArgs e) => UiContext.Run(() =>
     {
@@ -199,6 +211,7 @@ public sealed partial class ProjectPanelViewModel : ObservableObject, IRecipient
 
     public void Dispose()
     {
+        _disposed = true;
         ArcLanguage.Changed -= OnLanguageChanged;
         _sandboxes?.BindingChanged -= OnSandboxBindingChanged;
         _collab?.Changed -= OnCollabChanged;
@@ -217,10 +230,14 @@ public sealed partial class ProjectPanelViewModel : ObservableObject, IRecipient
     }
 
     private readonly BatchObservableCollection<ItemRowViewModel> _items = [];
+    private readonly BatchObservableCollection<ItemRowViewModel> _flatItems = [];
     private readonly BatchObservableCollection<WorkspaceGroupViewModel> _workspaceGroups = [];
 
     /// <summary>The project's terminals and agents in one list, in the order the user arranged them.</summary>
     public ObservableCollection<ItemRowViewModel> Items => _items;
+
+    /// <summary>Flat list bound by the non-workspace ItemsControl; stays empty when <see cref="HasWorkspaces"/> is true so hidden containers aren't materialized twice.</summary>
+    public ObservableCollection<ItemRowViewModel> FlatItems => _flatItems;
 
     /// <summary>Workspace groups (default folder + git worktrees) shown when the project has branch workspaces.</summary>
     public ObservableCollection<WorkspaceGroupViewModel> WorkspaceGroups => _workspaceGroups;
@@ -484,9 +501,14 @@ public sealed partial class ProjectPanelViewModel : ObservableObject, IRecipient
     /// </summary>
     public void CommitMove(int oldIndex, int newIndex)
     {
-        if (oldIndex == newIndex || newIndex < 0 || newIndex >= Items.Count || Items.Count < 2)
+        if (oldIndex == newIndex || oldIndex < 0 || newIndex < 0 || oldIndex >= _items.Count || newIndex >= _items.Count || _items.Count < 2)
         {
             return;
+        }
+        // ReorderableList mutates its bound FlatItems collection in-place; mirror that move into Items before saving.
+        if (_flatItems.Count == _items.Count && !ReferenceEquals(_items[newIndex], _flatItems[newIndex]))
+        {
+            _items.Move(oldIndex, newIndex);
         }
         var down = newIndex > oldIndex;
         var anchor = Items[down ? newIndex - 1 : newIndex + 1];
@@ -637,6 +659,12 @@ public sealed partial class ProjectPanelViewModel : ObservableObject, IRecipient
                 }
             }
 
+            // Running delegates first; the rest keep the order they were started in.
+            foreach (var top in nextItems)
+            {
+                top.SortChildrenRunningFirst();
+            }
+
             if (_collab is not null)
             {
                 foreach (var top in nextItems)
@@ -653,6 +681,11 @@ public sealed partial class ProjectPanelViewModel : ObservableObject, IRecipient
         if (_items.Count > 0 || nextItems.Count > 0)
         {
             _items.ReplaceAll(nextItems);
+        }
+        var nextFlatItems = HasWorkspaces ? [] : nextItems;
+        if (_flatItems.Count > 0 || nextFlatItems.Count > 0)
+        {
+            _flatItems.ReplaceAll(nextFlatItems);
         }
         if (_workspaceGroups.Count > 0 || nextWorkspaceGroups.Count > 0)
         {
@@ -715,11 +748,13 @@ public sealed partial class ProjectPanelViewModel : ObservableObject, IRecipient
             {
                 continue;
             }
+            var onDevice = ws.IsOnOtherDevice();
+            var sandboxes = onDevice ? null : _sandboxes;
             target.Add(new WorkspaceGroupViewModel(
                 workspace: ws,
                 displayName: ws.DisplayName,
                 fullPath: ws.Path,
-                shortPath: WorkspacePaths.FormatHomePath(ws.Path, home),
+                shortPath: onDevice ? $"{ws.Device!.HostName}: {ws.Path}" : WorkspacePaths.FormatHomePath(ws.Path, home),
                 isExpanded: !ws.IsCollapsed,
                 items: groupItems,
                 onCollapsedChanged: (g, collapsed) =>
@@ -738,24 +773,27 @@ public sealed partial class ProjectPanelViewModel : ObservableObject, IRecipient
                 {
                     if (g.Workspace is not null) _projects.SetWorkspacePinned(project, g.Workspace.Id, pinned);
                 },
-                hasSandbox: _sandboxes?.IsSandboxed(project, ws) == true || ws.Sandbox is not null,
-                startSandbox: _sandboxes is not null
-                    ? g => g.Workspace is not null ? _sandboxes.EnsureRunningAsync(project, g.Workspace) : Task.CompletedTask
+                hasSandbox: sandboxes?.IsSandboxed(project, ws) == true || ws.Sandbox is not null,
+                startSandbox: sandboxes is not null
+                    ? g => g.Workspace is not null ? sandboxes.EnsureRunningAsync(project, g.Workspace) : Task.CompletedTask
                     : null,
-                stopSandbox: _sandboxes is not null
-                    ? g => g.Workspace is not null ? _sandboxes.StopAsync(project, g.Workspace) : Task.CompletedTask
+                stopSandbox: sandboxes is not null
+                    ? g => g.Workspace is not null ? sandboxes.StopAsync(project, g.Workspace) : Task.CompletedTask
                     : null,
-                resetSandbox: _sandboxes is not null
-                    ? g => g.Workspace is not null ? _sandboxes.ResetAsync(project, g.Workspace) : Task.CompletedTask
+                resetSandbox: sandboxes is not null
+                    ? g => g.Workspace is not null ? sandboxes.ResetAsync(project, g.Workspace) : Task.CompletedTask
                     : null,
                 openUrl: url => _fileOpener?.OpenUrl(url),
-                viewSandboxLogs: _sandboxes is not null
+                viewSandboxLogs: sandboxes is not null
                     ? g => ShowSandboxLogsAsync(project, g.Workspace)
                     : null,
-                pushBranch: _git is not null
+                pushBranch: _git is not null && !onDevice
                     ? g => PushSandboxBranchAsync(project, g.Workspace)
                     : null,
-                pathIssue: _workspacePathIssues.GetValueOrDefault(ws.Id, WorkspacePathIssue.None)));
+                fetchBack: onDevice && _workspaces is not null
+                    ? g => g.Workspace is not null ? _workspaces.FetchBackFromDeviceAsync(project, g.Workspace) : Task.CompletedTask
+                    : null,
+                pathIssue: onDevice ? WorkspacePathIssue.None : _workspacePathIssues.GetValueOrDefault(ws.Id, WorkspacePathIssue.None)));
         }
     }
 
@@ -822,7 +860,7 @@ public sealed partial class ProjectPanelViewModel : ObservableObject, IRecipient
             return;
         }
         var projectPath = project.Path;
-        var workspaceSnapshots = project.Workspaces.Select(w => (w.Id, w.Path)).ToList();
+        var workspaceSnapshots = project.Workspaces.Where(w => !w.IsOnOtherDevice()).Select(w => (w.Id, w.Path)).ToList();
         var checkGit = _git is not null;
         var pendingPreviousPath = _pendingRelocatePreviousPaths.TryRemove(project.Id, out var prevPath) ? prevPath : null;
 
@@ -886,7 +924,7 @@ public sealed partial class ProjectPanelViewModel : ObservableObject, IRecipient
             if (version != _gitCheckVersion) return;
 
             // Re-probe after sync in case SyncAsync repaired a broken worktree link.
-            var postSyncSnapshots = project.Workspaces.Select(w => (w.Id, w.Path)).ToList();
+            var postSyncSnapshots = project.Workspaces.Where(w => !w.IsOnOtherDevice()).Select(w => (w.Id, w.Path)).ToList();
             var postSyncIssues = await Task.Run(() => ProbeWorkspaces(postSyncSnapshots, projectPath)).ConfigureAwait(false);
             if (version != _gitCheckVersion) return;
             UiContext.PostToUi(() =>
@@ -1009,13 +1047,17 @@ public sealed partial class ProjectPanelViewModel : ObservableObject, IRecipient
 
     private void UpdateActivityRecursive(string itemId)
     {
-        if (FindRowRecursive(itemId) is { } row)
-        {
-            row.Show(_activity.Of(itemId));
-        }
         foreach (var top in Items)
         {
-            if (top.HasSpawnedChildren) top.NotifyChildrenChanged();
+            if (top.FindRecursive(itemId) is { } row)
+            {
+                row.Show(_activity.Of(itemId));
+                if (!ReferenceEquals(row, top) && top.HasSpawnedChildren)
+                {
+                    top.NotifyChildrenChanged();
+                }
+                return;
+            }
         }
     }
 
@@ -1039,7 +1081,7 @@ public sealed partial class ProjectPanelViewModel : ObservableObject, IRecipient
                 && pid != row.Item.ParentItemId
                 && row.SpawnedChildren.All(c => c.Id != pid)));
         row.ActivePeerThreadCount = peerCount;
-        row.NotifyChildrenChanged();
+        row.RefreshWaitingChild();
         foreach (var child in row.SpawnedChildren)
         {
             ApplyCollabBadgeRecursive(child);

@@ -340,8 +340,10 @@ public sealed class WorkbenchLayoutSettings
     public bool ShowActivityBar { get; set; } = true;
     /// <summary>Primary sidebar mode: <c>classic</c>, <c>codex-tree</c>, or <c>plugin:&lt;layoutId&gt;</c>.</summary>
     public string SidebarMode { get; set; } = SidebarLayoutModes.Classic;
-    /// <summary>Whether the bottom status bar is visible.</summary>
-    public bool ShowStatusBar { get; set; } = true;
+    /// <summary>Whether the optional bottom status bar is visible (hidden by default in favor of the minimal composer footer).</summary>
+    public bool ShowStatusBar { get; set; }
+    /// <summary>Marks whether legacy default <c>ShowStatusBar = true</c> settings have been migrated to the new hidden default.</summary>
+    public bool StatusBarDefaultMigrated { get; set; }
     /// <summary>Ordered sidebar section ids (built-in: <c>projects</c>, <c>recent</c>, <c>bots</c>, plus plugin section ids).</summary>
     public List<string> SidebarSectionOrder { get; set; } = [];
     /// <summary>Sidebar section ids hidden by the user.</summary>

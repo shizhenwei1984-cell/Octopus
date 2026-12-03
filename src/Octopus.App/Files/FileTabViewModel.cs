@@ -38,8 +38,8 @@ public sealed class FileTabViewModel : ObservableObject, IDisposable
             string.IsNullOrWhiteSpace(terminal.FontFamily) ? null : terminal.FontFamily,
             terminal.FontSize is > 6 and < 60 ? terminal.FontSize : 13,
             dialogs ?? AppHost.Get<IDialogService>(),
-            Remote: item.RemotePath is { } remotePath && AppHost.Get<Remote.RemoteProjectAccess>().TreeOf(project) is { } tree
-                ? new RemoteCopy(tree, remotePath, File.Exists(Path) ? File.ReadAllBytes(Path) : [], dialogs ?? AppHost.Get<IDialogService>(), Remote.RemoteProjectAccess.MachineOf(project))
+            Remote: item.RemotePath is { } remotePath && AppHost.Get<Remote.RemoteProjectAccess>().TreeOf(project, remotePath) is { } tree
+                ? new RemoteCopy(tree, remotePath, File.Exists(Path) ? File.ReadAllBytes(Path) : [], dialogs ?? AppHost.Get<IDialogService>(), Remote.RemoteProjectAccess.MachineOf(project, remotePath))
                 : null,
             ProjectRoot: root,
             Settings: settings);

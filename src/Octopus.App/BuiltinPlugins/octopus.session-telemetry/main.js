@@ -117,16 +117,6 @@ function refreshStatusBar() {
   }
 
   if (parts.length === 0) {
-    if (s.turnCount === 0 && !s.isStreaming) {
-      barItem.update({
-        visible: true,
-        icon: 'lucide:zap',
-        text: t('TPS --', 'TPS --'),
-        level: 'default',
-        tooltip: buildTooltip(s),
-      });
-      return;
-    }
     barItem.update({ visible: false, text: '' });
     return;
   }

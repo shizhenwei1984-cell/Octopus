@@ -25,7 +25,13 @@ public sealed partial class GitService
         }
 
         // Always inspect the per-worktree GitDirectory so linked worktrees detect their own rebase/merge/cherry-pick state.
+        // Run filesystem probes on the thread pool so cached GetGitDirectoriesAsync hits never block the UI thread on stat I/O.
         var gitDir = dirs.GitDirectory;
+        return await Task.Run(() => ProbeOperationState(gitDir, conflicted), cancellationToken).ConfigureAwait(false);
+    }
+
+    private static GitOperationState ProbeOperationState(string gitDir, IReadOnlyList<string> conflicted)
+    {
         var rebaseMergeDir = Path.Combine(gitDir, "rebase-merge");
         var rebaseApplyDir = Path.Combine(gitDir, "rebase-apply");
         if (Directory.Exists(rebaseMergeDir) || Directory.Exists(rebaseApplyDir))

@@ -51,7 +51,7 @@ internal static class Program
     {
         var builder = AppBuilder.Configure<App>()
                                 .UsePlatformDetect()
-                                .With(new SkiaOptions { MaxGpuResourceSizeBytes = 48 * 1024 * 1024 })
+                                .With(new SkiaOptions { MaxGpuResourceSizeBytes = 96 * 1024 * 1024 })
                                 .UseArcApp();
 #if DEBUG
         builder = builder.LogToTrace();

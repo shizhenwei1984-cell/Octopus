@@ -85,7 +85,8 @@ public sealed partial class CreateWorkspaceViewModel : ObservableObject
         CreateWorkspaceRequest? initial = null,
         string? initialError = null,
         Func<Task<string?>>? pickFolder = null,
-        ISandboxStore? sandboxStore = null)
+        ISandboxStore? sandboxStore = null,
+        IReadOnlyList<WorkspaceDeviceChoice>? devices = null)
     {
         _project = project;
         _repositoryRoot = repositoryRoot;
@@ -94,8 +95,19 @@ public sealed partial class CreateWorkspaceViewModel : ObservableObject
         _homeDirectory = homeDirectory;
         _pickFolder = pickFolder;
 
+        // Where the worktree goes: this computer, or a paired one (design/27 §6.1); only for a project on this computer.
+        _devices = ProjectLocation.IsOnThisComputer(project) ? devices ?? [] : [];
+        DeviceOptions.Add(new SelectOption("", Octopus.App.Plugins.PluginText.Get("本机", "This computer")));
+        foreach (var device in _devices)
+        {
+            DeviceOptions.Add(new SelectOption(device.HostId, device.IsOnline
+                ? device.Name
+                : Octopus.App.Plugins.PluginText.Get($"{device.Name}（离线）", $"{device.Name} (offline)")));
+        }
+        SelectedDevice = initial?.DeviceHostId is { } chosen && _devices.Any(d => d.HostId == chosen) ? chosen : "";
+
         // Per-worktree sandbox options: shown only when the local project enables PerWorktree sandboxes.
-        ShowSandboxSection = ProjectLocation.IsOnThisComputer(project)
+        _sandboxAvailable = ProjectLocation.IsOnThisComputer(project)
             && project.Sandbox is { Enabled: true, WorktreeMode: SandboxWorktreeMode.PerWorktree };
         SandboxProfileOptions.Add(new SelectOption("", SandboxText.Get("继承项目默认沙盒（独立实例）", "Inherit project sandbox (dedicated instance)")));
         if (sandboxStore is not null)
@@ -253,7 +265,7 @@ public sealed partial class CreateWorkspaceViewModel : ObservableObject
     [NotifyPropertyChangedFor(nameof(HasCustomBaseDirectory))]
     public partial string? CustomBaseDirectory { get; set; }
     public bool HasCustomBaseDirectory => !string.IsNullOrWhiteSpace(CustomBaseDirectory);
-    public bool CanChangeDirectory => _pickFolder is not null;
+    public bool CanChangeDirectory => _pickFolder is not null && !IsOnDevice;
 
     [ObservableProperty] public partial string PreviewPath { get; private set; } = "";
     [ObservableProperty] public partial string? SlashNote { get; private set; }
@@ -433,6 +445,14 @@ public sealed partial class CreateWorkspaceViewModel : ObservableObject
             ? raw[(s + 1)..]
             : raw;
         var previewBranch = effective.Length > 0 ? effective : "new-branch";
+        if (Device is { } device)
+        {
+            PreviewPath = Octopus.App.Plugins.PluginText.Get(
+                $"{device.Name}：设备默认工作区目录 / {previewBranch}",
+                $"{device.Name}: its default workspace folder / {previewBranch}");
+            SlashNote = null;
+            return;
+        }
         string full;
         if (HasCustomBaseDirectory && WorkspacePaths.TryResolveRootDirectory(CustomBaseDirectory, _homeDirectory, out var customBase))
         {
@@ -470,7 +490,8 @@ public sealed partial class CreateWorkspaceViewModel : ObservableObject
                 AfterCreate: ParseAfterCreate(),
                 CustomBaseDirectory: customDir,
                 SandboxProfileIdOverride: SelectedSandboxProfileOverride is string sp && !string.IsNullOrWhiteSpace(sp) ? sp : null,
-                SandboxNetworkOverride: SelectedSandboxNetworkOverride is SandboxNetworkPolicy snp ? snp : null);
+                SandboxNetworkOverride: SelectedSandboxNetworkOverride is SandboxNetworkPolicy snp ? snp : null,
+                DeviceHostId: Device?.HostId);
         }
         if (SelectedExistingBranch is null || !SelectedExistingBranch.CanSelect)
         {
@@ -487,10 +508,41 @@ public sealed partial class CreateWorkspaceViewModel : ObservableObject
             AfterCreate: ParseAfterCreate(),
             CustomBaseDirectory: customDir,
             SandboxProfileIdOverride: SelectedSandboxProfileOverride is string sp2 && !string.IsNullOrWhiteSpace(sp2) ? sp2 : null,
-            SandboxNetworkOverride: SelectedSandboxNetworkOverride is SandboxNetworkPolicy snp2 ? snp2 : null);
+            SandboxNetworkOverride: SelectedSandboxNetworkOverride is SandboxNetworkPolicy snp2 ? snp2 : null,
+            DeviceHostId: Device?.HostId);
     }
 
-    public bool ShowSandboxSection { get; }
+    private readonly bool _sandboxAvailable;
+    private readonly IReadOnlyList<WorkspaceDeviceChoice> _devices = [];
+
+    /// <summary>The sandbox section is for this computer's worktrees; another computer applies its own project's sandbox.</summary>
+    public bool ShowSandboxSection => _sandboxAvailable && !IsOnDevice;
+
+    public ObservableCollection<SelectOption> DeviceOptions { get; } = [];
+    public bool HasDevices => _devices.Count > 0;
+    public string DeviceLabel => Octopus.App.Plugins.PluginText.Get("运行设备", "Run on");
+
+    /// <summary>Empty for this computer; otherwise the host id of the computer the worktree is made on.</summary>
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(IsOnDevice), nameof(ShowSandboxSection), nameof(CanChangeDirectory), nameof(DeviceHint), nameof(HasDeviceHint))]
+    public partial object? SelectedDevice { get; set; }
+
+    public bool IsOnDevice => SelectedDevice is string id && id.Length > 0;
+    private WorkspaceDeviceChoice? Device => SelectedDevice is string id ? _devices.FirstOrDefault(d => d.HostId == id) : null;
+
+    public string? DeviceHint => Device is { } d
+        ? Octopus.App.Plugins.PluginText.Get(
+            $"在「{d.Name}」上按 origin 匹配仓库（没有则克隆，或从本机直传）；它缺少的提交会自动发送。智能体在那台电脑上运行。",
+            $"The repository is matched on \"{d.Name}\" by its origin (cloned, or sent from here, when missing); commits it lacks are sent over. Agents run on that computer.")
+        : null;
+    public bool HasDeviceHint => DeviceHint is not null;
+
+    partial void OnSelectedDeviceChanged(object? value)
+    {
+        Error = null;
+        if (IsOnDevice) CustomBaseDirectory = null;
+        UpdatePathPreview();
+    }
     public string SandboxSectionHeading => SandboxText.Get("独立沙盒（每个 Worktree 对应一个容器）", "Dedicated Sandbox (1-Worktree-1-Sandbox)");
     public string SandboxProfileLabel => SandboxText.Get("沙盒配置", "Sandbox Profile");
     public string SandboxNetworkLabel => SandboxText.Get("网络策略", "Network Policy");

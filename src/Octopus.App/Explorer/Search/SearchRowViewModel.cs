@@ -36,10 +36,10 @@ public sealed partial class SearchRowViewModel : ObservableObject
 
     [ObservableProperty] public partial int MatchCount { get; set; }
     [ObservableProperty]
-    [NotifyPropertyChangedFor(nameof(CollapseIcon))]
+    [NotifyPropertyChangedFor(nameof(IsExpanded))]
     public partial bool IsCollapsed { get; set; }
 
-    public LucideIconKind CollapseIcon => IsCollapsed ? LucideIconKind.ChevronRight : LucideIconKind.ChevronDown;
+    public bool IsExpanded => !IsCollapsed;
     public string MatchCountText => MatchCount > 0 ? MatchCount.ToString() : "";
     public bool HasMatchCount => IsHeader && MatchCount > 0;
 

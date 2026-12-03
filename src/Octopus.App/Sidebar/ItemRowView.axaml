@@ -37,11 +37,8 @@
                                            Foreground="{arc:ArcDesignTokenResource TextSecondary}" VerticalAlignment="Center" />
                                 <Ellipse Width="5" Height="5" VerticalAlignment="Center" IsVisible="{Binding HasWaitingChild}"
                                          Fill="{arc:ArcDesignTokenResource Warning}" />
-                                <lucide:LucideIcon Kind="ChevronDown" Size="10" VerticalAlignment="Center"
-                                                   IsVisible="{Binding IsChildrenExpanded}"
-                                                   Foreground="{arc:ArcDesignTokenResource TextMuted}" />
-                                <lucide:LucideIcon Kind="ChevronRight" Size="10" VerticalAlignment="Center"
-                                                   IsVisible="{Binding !IsChildrenExpanded}"
+                                <lucide:LucideIcon Classes="disclosure-chevron" Classes.expanded="{Binding IsChildrenExpanded}"
+                                                   Kind="ChevronDown" Size="10" VerticalAlignment="Center"
                                                    Foreground="{arc:ArcDesignTokenResource TextMuted}" />
                             </StackPanel>
                         </Border>
@@ -117,8 +114,9 @@
                                            FontSize="9.5" FontWeight="SemiBold"
                                            Foreground="{arc:ArcDesignTokenResource TextSecondary}"
                                            VerticalAlignment="Center" />
-                                <lucide:LucideIcon Kind="ChevronDown" Size="9.5" VerticalAlignment="Center"
-                                                   IsVisible="{Binding Subagents.IsExpanded, FallbackValue=False}"
+                                <lucide:LucideIcon Classes="disclosure-chevron"
+                                                   Classes.expanded="{Binding Subagents.IsExpanded, FallbackValue=False}"
+                                                   Kind="ChevronDown" Size="9.5" VerticalAlignment="Center"
                                                    Foreground="{arc:ArcDesignTokenResource TextMuted}" />
                             </StackPanel>
                         </Border>

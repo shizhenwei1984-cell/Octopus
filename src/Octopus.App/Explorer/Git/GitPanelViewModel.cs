@@ -5,7 +5,6 @@ using Octopus.App.Localization;
 using Octopus.App.Services;
 using Octopus.Git;
 using TKCode.Arc;
-using TKCode.Arc.Icons.Lucide;
 
 namespace Octopus.App.Explorer.Git;
 
@@ -184,7 +183,6 @@ public sealed partial class GitPanelViewModel : ObservableObject
     public bool HasBranchGraphCommits => BranchGraphCommits.Count > 0;
     public bool ShowBranchGraphControl => IsBranchGraphExpanded && BranchGraphCommits.Count > 0;
     public bool ShowBranchGraphEmpty => IsBranchGraphExpanded && !IsLoadingBranchGraph && BranchGraphCommits.Count == 0 && _root is not null;
-    public LucideIconKind BranchGraphChevronIcon => IsBranchGraphExpanded ? LucideIconKind.ChevronDown : LucideIconKind.ChevronRight;
     public string BranchGraphTitle => BranchName.Length > 0 ? BranchName : AppLangResources.Get(AppLangResourceKind.ExplorerBranchGraph);
     public IEnumerable<GitBranch> LocalBranches => Branches.Where(b => !b.IsRemote);
     public IEnumerable<GitBranch> RemoteBranches => Branches.Where(b => b.IsRemote);
@@ -271,7 +269,6 @@ public sealed partial class GitPanelViewModel : ObservableObject
 
     partial void OnIsBranchGraphExpandedChanged(bool value)
     {
-        OnPropertyChanged(nameof(BranchGraphChevronIcon));
         OnPropertyChanged(nameof(ShowBranchGraphControl));
         OnPropertyChanged(nameof(ShowBranchGraphEmpty));
     }
@@ -1086,9 +1083,6 @@ public sealed partial class GitChangesSectionHeaderViewModel : ObservableObject
 
     public bool HasCount => ChangeCount > 0;
     public string CountText => ChangeCount > 0 ? ChangeCount.ToString() : "";
-    public LucideIconKind ChevronIcon => IsExpanded ? LucideIconKind.ChevronDown : LucideIconKind.ChevronRight;
-
-    partial void OnIsExpandedChanged(bool value) => OnPropertyChanged(nameof(ChevronIcon));
 
     partial void OnChangeCountChanged(int value)
     {
@@ -1109,13 +1103,8 @@ public sealed partial class GitCommitsHeaderViewModel : ObservableObject
 
     public bool HasCount => CountText.Length > 0;
     public bool ShowNoCommits => IsExpanded && HasNoCommits;
-    public LucideIconKind ChevronIcon => IsExpanded ? LucideIconKind.ChevronDown : LucideIconKind.ChevronRight;
 
-    partial void OnIsExpandedChanged(bool value)
-    {
-        OnPropertyChanged(nameof(ChevronIcon));
-        OnPropertyChanged(nameof(ShowNoCommits));
-    }
+    partial void OnIsExpandedChanged(bool value) => OnPropertyChanged(nameof(ShowNoCommits));
 
     partial void OnHasNoCommitsChanged(bool value) => OnPropertyChanged(nameof(ShowNoCommits));
 

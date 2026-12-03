@@ -138,7 +138,6 @@
     </UserControl.DataTemplates>
 
     <Panel>
-        <appAppearance:ThemeGlassBackdrop CornerRadius="0" BlurSigma="26" SheenOpacity="0.45" />
         <Grid ColumnDefinitions="Auto,*" Background="{DynamicResource OctopusThemeSettingsBackground}">
         <!-- Settings sidebar: persistent header (back + search) above Arc's section navigation or cross-section search results. -->
         <Border Grid.Column="0"

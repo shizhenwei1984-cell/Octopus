@@ -678,7 +678,9 @@
                                                            FontFamily="{arc:ArcDesignTokenResource MonoFontFamily}"
                                                            Text="{Binding HopBadgeText}" />
                                             </Border>
-                                            <lucide:LucideIcon Kind="{Binding HandoffChevronIcon}" Size="12"
+                                            <lucide:LucideIcon Classes="disclosure-chevron"
+                                                               Classes.expanded="{Binding IsHandoffExpanded}"
+                                                               Kind="ChevronDown" Size="12"
                                                                IsVisible="{Binding HasHandoffContent}"
                                                                Foreground="{arc:ArcDesignTokenResource TextMuted}" VerticalAlignment="Center" />
                                         </StackPanel>

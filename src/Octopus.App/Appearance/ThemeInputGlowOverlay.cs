@@ -86,10 +86,15 @@ public sealed class ThemeInputGlowOverlay : Control
         set => SetValue(CornerRadiusProperty, value);
     }
 
+    private Window? _window;
+    private long _lastPointerTick;
+
     protected override void OnAttachedToVisualTree(VisualTreeAttachmentEventArgs e)
     {
         base.OnAttachedToVisualTree(e);
         _attached = true;
+        _window = TopLevel.GetTopLevel(this) as Window;
+        _window?.PropertyChanged += OnWindowPropertyChanged;
         PluginThemes.ActiveEffectsChanged += OnEffectsChanged;
         AttachPointerTracker();
         UpdateTimerState();
@@ -100,9 +105,19 @@ public sealed class ThemeInputGlowOverlay : Control
     {
         base.OnDetachedFromVisualTree(e);
         _attached = false;
+        _window?.PropertyChanged -= OnWindowPropertyChanged;
+        _window = null;
         PluginThemes.ActiveEffectsChanged -= OnEffectsChanged;
         DetachPointerTracker();
         StopTimer();
+    }
+
+    private void OnWindowPropertyChanged(object? sender, AvaloniaPropertyChangedEventArgs e)
+    {
+        if (e.Property == Window.WindowStateProperty || e.Property == Window.IsActiveProperty)
+        {
+            UpdateTimerState();
+        }
     }
 
     protected override void OnPropertyChanged(AvaloniaPropertyChangedEventArgs change)
@@ -154,10 +169,13 @@ public sealed class ThemeInputGlowOverlay : Control
     private void OnParentPointerMoved(object? sender, PointerEventArgs e)
     {
         if (Bounds.Width < 8 || Bounds.Height < 8) return;
+        var now = Environment.TickCount64;
+        if (now - _lastPointerTick < 33) return;
         var pos = e.GetPosition(this);
         var nx = Math.Clamp(pos.X / Bounds.Width, 0.0, 1.0);
         var ny = Math.Clamp(pos.Y / Bounds.Height, 0.0, 1.0);
-        if (_pointerNorm is { } prev && Math.Abs(prev.X - nx) < 0.015 && Math.Abs(prev.Y - ny) < 0.015) return;
+        if (_pointerNorm is { } prev && Math.Abs(prev.X - nx) < 0.025 && Math.Abs(prev.Y - ny) < 0.025) return;
+        _lastPointerTick = now;
         _pointerNorm = new Point(nx, ny);
         InvalidateVisual();
     }
@@ -190,6 +208,7 @@ public sealed class ThemeInputGlowOverlay : Control
     private bool NeedsAnimation(ThemeEffects? effects)
     {
         if (!_attached || !IsEffectivelyVisible) return false;
+        if (_window is { WindowState: WindowState.Minimized } || _window is { IsActive: false }) return false;
         if (NeedsGlassAgentShimmer(effects)) return true;
         var glow = effects?.InputGlow;
         if (glow is null || glow.Intensity <= 0.001) return false;

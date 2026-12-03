@@ -87,6 +87,28 @@ public sealed class ListPeersTool : ICollabTool
             payload["remote_projects"] = arr;
             payload["remote_hint"] = "Pass a remote project_id to delegate_task to start an agent on that computer; send_message/read_session/cancel_task work on remote sessions too.";
         }
+        var devices = ops.ListDevices();
+        if (devices.Count > 0)
+        {
+            var arr = new JsonArray();
+            foreach (var device in devices)
+            {
+                var agents = new JsonArray();
+                foreach (var agent in device.Agents)
+                {
+                    agents.Add((JsonNode)new JsonObject { ["agent_id"] = agent.AgentId, ["name"] = agent.Name, ["is_default"] = agent.IsDefault });
+                }
+                arr.Add((JsonNode)new JsonObject
+                {
+                    ["device_id"] = device.DeviceId,
+                    ["name"] = device.Name,
+                    ["online"] = device.Online,
+                    ["agents"] = agents,
+                });
+            }
+            payload["devices"] = arr;
+            payload["device_hint"] = "Pass device=<device_id> and target=<agent_id> to delegate_task to run that computer's agent in a new git worktree of your project there.";
+        }
         return Task.FromResult(CollabToolResult.Ok(payload));
     }
 }
