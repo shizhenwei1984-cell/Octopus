@@ -137,6 +137,9 @@ public interface IFileSearchService
         CancellationToken cancellationToken = default) =>
         SearchContentAsync(root, query, cancellationToken);
 
+    /// <summary>Whether this query can use the current content index and start while the user is still typing.</summary>
+    bool HasIndexedContentSearch(string root, string query, ContentSearchOptions options) => false;
+
     /// <summary>
     /// Replaces matching occurrences across files under <paramref name="root"/> with optional backup for undo.
     /// With <paramref name="dryRun"/> nothing is written: the summary reports what would change (the files and the

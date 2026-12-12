@@ -16,6 +16,7 @@ public sealed class FileSearchReplaceTests : IDisposable
 
     public void Dispose()
     {
+        _service.Dispose();
         try { Directory.Delete(_root, true); } catch (IOException) { }
     }
 
