@@ -1479,6 +1479,19 @@ public partial class AgentTimelineView
         Dictionary<object, (int TurnIndex, int ItemIndex)> itemLocations,
         int lastKnownLogicalIndex)
     {
+        if (TryFindOwningSegmentContext(fallbackControl, out var owningAssistant, out var owningSegmentIndex))
+        {
+            var segmentInsertAt = ResolveSegmentFallbackInsertIndex(owningAssistant, owningSegmentIndex, logicalResult);
+            if (segmentInsertAt >= 0)
+            {
+                while (segmentInsertAt < logicalResult.Count && logicalResult[segmentInsertAt].FallbackRealized is not null)
+                {
+                    segmentInsertAt++;
+                }
+                return Math.Clamp(segmentInsertAt, 0, logicalResult.Count);
+            }
+        }
+
         // 1. If we already saw a preceding realized model target in this pass, insert right after it unless the
         //    owning timeline item actually belongs to a later turn.
         var ownerItem = FindOwningTimelineItem(fallbackControl);
@@ -1530,6 +1543,62 @@ public partial class AgentTimelineView
         }
 
         return logicalResult.Count;
+    }
+
+    private bool TryFindOwningSegmentContext(
+        Visual? visual,
+        [System.Diagnostics.CodeAnalysis.NotNullWhen(true)] out AssistantTurnItem? assistant,
+        out int segmentIndex)
+    {
+        AssistantSegment? segment = null;
+        for (var current = visual; current is not null && !ReferenceEquals(current, this); current = current.GetVisualParent())
+        {
+            if (segment is null && current.DataContext is AssistantSegment candidate)
+            {
+                segment = candidate;
+            }
+            if (segment is not null && current.DataContext is AssistantTurnItem owner)
+            {
+                var index = owner.Segments.IndexOf(segment);
+                if (index >= 0)
+                {
+                    assistant = owner;
+                    segmentIndex = index;
+                    return true;
+                }
+            }
+        }
+        assistant = null;
+        segmentIndex = -1;
+        return false;
+    }
+
+    private static int ResolveSegmentFallbackInsertIndex(
+        AssistantTurnItem assistant,
+        int segmentIndex,
+        List<LogicalTarget> logicalResult)
+    {
+        for (var i = segmentIndex + 1; i < assistant.Segments.Count; i++)
+        {
+            if (assistant.Segments[i] is MarkdownSegment next && !string.IsNullOrEmpty(next.Block.Text))
+            {
+                var nextIndex = FindLogicalIndex(logicalResult, new TimelineTargetKey(next.Block, TimelineTargetKind.MarkdownBlock));
+                if (nextIndex >= 0) return nextIndex;
+            }
+        }
+
+        var errorIndex = FindLogicalIndex(logicalResult, new TimelineTargetKey(assistant, TimelineTargetKind.AssistantError));
+        if (errorIndex >= 0) return errorIndex;
+
+        for (var i = segmentIndex - 1; i >= 0; i--)
+        {
+            if (assistant.Segments[i] is MarkdownSegment previous && !string.IsNullOrEmpty(previous.Block.Text))
+            {
+                var previousIndex = FindLogicalIndex(logicalResult, new TimelineTargetKey(previous.Block, TimelineTargetKind.MarkdownBlock));
+                if (previousIndex >= 0) return previousIndex + 1;
+            }
+        }
+        return -1;
     }
 
     private AgentTimelineItem? FindOwningTimelineItem(Visual? visual)

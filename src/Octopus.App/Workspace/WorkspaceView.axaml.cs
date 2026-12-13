@@ -451,6 +451,7 @@ public partial class WorkspaceView : UserControl
             _model.PropertyChanged += OnModelPropertyChanged;
             _model.LayoutDisposed += OnLayoutDisposed;
         }
+        SyncWarmAgentLogicalOwner(previous);
         if (!ReferenceEquals(previous, _model))
         {
             ClearResidentLayouts();
@@ -458,6 +459,27 @@ public partial class WorkspaceView : UserControl
         SyncCurrentLayout(allowAnimation: false);
         UpdateNonDockChrome();
         ApplyStrips();
+    }
+
+    private void SyncWarmAgentLogicalOwner(WorkspaceViewModel? previous)
+    {
+        if (previous?.WarmAgentLogicalOwner is { } oldOwner
+            && !ReferenceEquals(oldOwner, _model?.WarmAgentLogicalOwner))
+        {
+            RootGrid.Children.Remove(oldOwner);
+        }
+        if (_model?.WarmAgentLogicalOwner is not { } owner)
+        {
+            return;
+        }
+        if (owner.Parent is Panel oldPanel && !ReferenceEquals(oldPanel, RootGrid))
+        {
+            oldPanel.Children.Remove(owner);
+        }
+        if (!RootGrid.Children.Contains(owner))
+        {
+            RootGrid.Children.Insert(0, owner);
+        }
     }
 
     private void OnModelPropertyChanged(object? sender, System.ComponentModel.PropertyChangedEventArgs e)

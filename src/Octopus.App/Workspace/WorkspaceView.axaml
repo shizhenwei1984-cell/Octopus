@@ -18,7 +18,7 @@
             <Setter Property="Background" Value="{arc:ArcDesignTokenResource SurfaceMuted}" />
         </Style>
     </UserControl.Styles>
-    <Grid Background="{DynamicResource OctopusThemeWorkspaceBackground}">
+    <Grid x:Name="RootGrid" Background="{DynamicResource OctopusThemeWorkspaceBackground}">
         <Panel x:Name="LayoutHost" IsVisible="{Binding ShowDockLayout}" ClipToBounds="True" />
         <Grid x:Name="NonDockHost" RowDefinitions="Auto,*" IsVisible="{Binding !ShowDockLayout}">
             <!-- Reserves top chrome room for floating CollapsedLead / TopRight controls on non-dock views (#47). -->

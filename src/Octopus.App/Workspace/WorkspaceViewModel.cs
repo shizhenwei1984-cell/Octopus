@@ -33,6 +33,7 @@ public sealed partial class WorkspaceViewModel : ObservableObject, IWorkspaceCom
     private readonly IBotService? _bots;
     private readonly IBotGroupService? _botGroups;
     private readonly Windows.IDetachedWindowService? _detachedWindows;
+    internal WarmAgentLogicalOwner WarmAgentLogicalOwner { get; } = new();
     private string? _lastLayoutSubjectId;
     private bool _isWindowVisible = true;
 
@@ -430,7 +431,15 @@ public sealed partial class WorkspaceViewModel : ObservableObject, IWorkspaceCom
 
     private ProjectDockController Create(Project project)
     {
-        var controller = new ProjectDockController(project, _projects, _registry, _confirmation, () => _opener.OpenTerminal(), new EmptyProjectView { DataContext = EmptyState }, _activity);
+        var controller = new ProjectDockController(
+            project,
+            _projects,
+            _registry,
+            _confirmation,
+            () => _opener.OpenTerminal(),
+            new EmptyProjectView { DataContext = EmptyState },
+            _activity,
+            WarmAgentLogicalOwner);
         controller.ForegroundAgentViewDetached += OnControllerForegroundAgentViewDetached;
         if (!_isWindowVisible)
         {
