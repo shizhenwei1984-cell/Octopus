@@ -18,6 +18,7 @@ public static class LinuxPlatformServiceCollectionExtensions
         services.AddSingleton<IFileOpener, LinuxFileOpener>();
         services.AddSingleton<IAppIcon, NoAppIcon>();
         services.AddSingleton<IWindowGlass, NoWindowGlass>();
+        services.AddSingleton<INativeViewRedraw, NoNativeViewRedraw>();
         services.AddSingleton<IWebViewFactory>(_ => new UnsupportedWebViewFactory(
             "Built-in WebView preview is not yet available on Linux in this release. Use 'Open in External Browser' instead."));
         services.AddSingleton<IMemoryTrimmer, LinuxMemoryTrimmer>();

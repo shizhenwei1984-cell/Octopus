@@ -34,6 +34,7 @@ public partial class AgentGuiTabView : UserControl, ITabContent
         TextInputContextMenu.Attach(ComposerInput, TryPasteClipboardImageAsync);
         ComposerLayoutHelper.Attach(ComposerCard, ComposerFooterCaption);
         ComposerResizeGrip.Attach(ComposerHeightGrip, ComposerInput);
+        ComposerNativeRedraw.Attach(ComposerInput);
         ComposerInput.AddHandler(KeyDownEvent, OnComposerKeyDown, RoutingStrategies.Tunnel);
         ComposerInput.TemplateApplied += OnComposerTemplateApplied;
         EnsureComposerImePreeditPresenter();
