@@ -42,6 +42,7 @@ public sealed class ProjectDockController : IDisposable
     private bool _windowVisible = true;
     private int _activateVersion;
     private readonly Activity.IItemActivityService? _activity;
+    private readonly WarmAgentLogicalOwner? _warmAgentLogicalOwner;
     private readonly bool _loading;
 
     private bool IsEffectivelyActive => _active && _windowVisible;
@@ -66,7 +67,46 @@ public sealed class ProjectDockController : IDisposable
     }
 
     private static bool IsDetachableAgentView(object? content) =>
-        content is AgentGui.AgentGuiTabView or AgentGui.RemoteAgentGuiTabView;
+        content is AgentGui.AgentGuiTabView or AgentGui.RemoteAgentGuiTabView or WarmAgentVisualHost;
+
+    private Control PreparePaneContent(Control content)
+    {
+        if (content is not AgentGui.AgentGuiTabView agentView || _warmAgentLogicalOwner is null)
+        {
+            return content;
+        }
+        return new WarmAgentVisualHost(agentView, _warmAgentLogicalOwner);
+    }
+
+    private void ReleaseWarmPaneContent(object? content)
+    {
+        if (content is not WarmAgentVisualHost host)
+        {
+            return;
+        }
+        host.Release();
+    }
+
+    private static Control? UnwrappedPaneControl(object? content) => content switch
+    {
+        WarmAgentVisualHost host => host.View,
+        Control control => control,
+        _ => null,
+    };
+
+    private void SetPaneContent(DockPane pane, Control? content)
+    {
+        if (content is not null && pane.Content is WarmAgentVisualHost host && ReferenceEquals(host.View, content))
+        {
+            return;
+        }
+        if (ReferenceEquals(pane.Content, content))
+        {
+            return;
+        }
+        ReleaseWarmPaneContent(pane.Content);
+        pane.Content = content is null ? null : PreparePaneContent(content);
+    }
 
     internal static void SetWindowSpinState(bool visible, bool active)
     {
@@ -82,8 +122,22 @@ public sealed class ProjectDockController : IDisposable
         Func<ProjectItem?> newTerminal,
         Control emptyContent,
         Activity.IItemActivityService? activity = null)
+        : this(project, projects, registry, confirmation, newTerminal, emptyContent, activity, warmAgentLogicalOwner: null)
+    {
+    }
+
+    internal ProjectDockController(
+        Project project,
+        IProjectService projects,
+        ITabContentRegistry registry,
+        CloseConfirmation confirmation,
+        Func<ProjectItem?> newTerminal,
+        Control emptyContent,
+        Activity.IItemActivityService? activity,
+        WarmAgentLogicalOwner? warmAgentLogicalOwner)
     {
         _activity = activity;
+        _warmAgentLogicalOwner = warmAgentLogicalOwner;
         _activity?.Changed += OnActivityChanged;
         _project = project;
         _projects = projects;
@@ -362,11 +416,11 @@ public sealed class ProjectDockController : IDisposable
         Control? existing = null;
         if (_panes.TryGetValue(itemId, out var pane))
         {
-            if (pane.Content is Control ctrl && !ReferenceEquals(ctrl, placeholder) && ctrl is not Windows.DetachedSessionPlaceholderView)
+            if (UnwrappedPaneControl(pane.Content) is { } ctrl && !ReferenceEquals(ctrl, placeholder) && ctrl is not Windows.DetachedSessionPlaceholderView)
             {
                 existing = ctrl;
             }
-            pane.Content = placeholder;
+            SetPaneContent(pane, placeholder);
         }
 
         var control = existing ?? _registry.GetOrCreate(_project, item);
@@ -394,7 +448,7 @@ public sealed class ProjectDockController : IDisposable
         }
 
         var restored = content ?? _registry.GetOrCreate(_project, item);
-        pane.Content = restored;
+        SetPaneContent(pane, restored);
         ShowUnsavedMark(pane, item);
         var visible = IsEffectivelyActive && (IsPaneVisibleInGroup(pane) || ReferenceEquals(pane, Layout.ActivePane));
         if (restored is ITabContent tabContent)
@@ -467,7 +521,7 @@ public sealed class ProjectDockController : IDisposable
             _deferredPaneIds.Remove(pane.Id);
             if (!ReferenceEquals(pane.Content, placeholder))
             {
-                pane.Content = placeholder;
+                SetPaneContent(pane, placeholder);
             }
             return;
         }
@@ -486,7 +540,7 @@ public sealed class ProjectDockController : IDisposable
         {
             tabContent.SetHostVisible(IsEffectivelyActive && IsPaneVisibleInGroup(pane));
         }
-        pane.Content = content;
+        SetPaneContent(pane, content);
         ShowUnsavedMark(pane, item);
     }
 
@@ -561,7 +615,7 @@ public sealed class ProjectDockController : IDisposable
         {
             unsubscribe();
         }
-        pane.Content = null;
+        SetPaneContent(pane, null);
         _deferredPaneIds.Add(id);
         _registry.Detach(id);
         if (_windowVisible)
@@ -661,7 +715,7 @@ public sealed class ProjectDockController : IDisposable
                 {
                     unsubscribe();
                 }
-                pane.Content = null;
+                SetPaneContent(pane, null);
                 _deferredPaneIds.Add(id);
                 _ = _registry.ReleaseAsync(id);
                 trimmed++;
@@ -748,6 +802,10 @@ public sealed class ProjectDockController : IDisposable
             {
                 tabContent.SetHostVisible(IsEffectivelyActive);
             }
+        }
+        if (content is not null)
+        {
+            content = PreparePaneContent(content);
         }
         var pane = new DockPane
         {
@@ -875,7 +933,7 @@ public sealed class ProjectDockController : IDisposable
         }
         if (pane is not null)
         {
-            pane.Content = null;
+            SetPaneContent(pane, null);
             pane.Icon = null;
         }
     }
@@ -1093,7 +1151,7 @@ public sealed class ProjectDockController : IDisposable
             CleanupPane(item.Id, pane);
             _ = _registry.ReleaseAsync(item.Id);
             var refreshed = _registry.GetOrCreate(_project, item);
-            pane.Content = refreshed;
+            SetPaneContent(pane, refreshed);
             pane.Title = TitleOf(item, refreshed.DataContext as FileTabViewModel);
             ShowUnsavedMark(pane, item);
         }
