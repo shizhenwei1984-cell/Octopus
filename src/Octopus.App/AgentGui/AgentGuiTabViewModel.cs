@@ -2437,7 +2437,7 @@ public sealed partial class AgentGuiTabViewModel : ObservableObject, IRecipient<
         NotifyPluginSessionStateChanged();
     }
 
-    partial void OnInputTextChanged(string value)
+    partial void OnInputTextChanged(string oldValue, string newValue)
     {
         if (!_applyingHistory)
         {
@@ -2446,20 +2446,26 @@ public sealed partial class AgentGuiTabViewModel : ObservableObject, IRecipient<
         if (!_populatingDraftCollab
             && !_applyingHistory
             && _draftCollabTurn is not null
-            && string.IsNullOrWhiteSpace(value)
+            && string.IsNullOrWhiteSpace(newValue)
             && Attachments.Count == 0)
         {
             AbandonDraftCollabTurn("The edited collaboration prompt was cleared.");
         }
-        NotifyComposerActionStateChanged();
-        NotifyPromptSuggestionPresentationChanged();
+        if (string.IsNullOrWhiteSpace(oldValue) != string.IsNullOrWhiteSpace(newValue))
+        {
+            NotifyComposerActionStateChanged();
+        }
+        if (string.IsNullOrEmpty(oldValue) != string.IsNullOrEmpty(newValue))
+        {
+            NotifyPromptSuggestionPresentationChanged();
+        }
         // The TextBox moves its caret right after changing the text; until that arrives, assume the edit happened at
         // the caret (true for typing, deleting and IME commits) so the @ picker does not flicker.
-        var delta = value.Length - _lastInputLength;
-        _lastInputLength = value.Length;
-        _caretForPickers = Math.Clamp(ComposerCaretIndex + delta, 0, value.Length);
+        var delta = newValue.Length - _lastInputLength;
+        _lastInputLength = newValue.Length;
+        _caretForPickers = Math.Clamp(ComposerCaretIndex + delta, 0, newValue.Length);
         RefreshMentionSpans();
-        UpdateInlinePickers(value);
+        UpdateInlinePickers(newValue);
     }
 
     partial void OnComposerCaretIndexChanged(int value)
