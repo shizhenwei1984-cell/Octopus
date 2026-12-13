@@ -1037,7 +1037,7 @@
                 <ItemsControl ItemsSource="{Binding Segments}">
                     <ItemsControl.ItemsPanel>
                         <ItemsPanelTemplate>
-                            <StackPanel Spacing="8" />
+                            <gui:AssistantSegmentVirtualizingPanel Spacing="8" />
                         </ItemsPanelTemplate>
                     </ItemsControl.ItemsPanel>
                 </ItemsControl>
