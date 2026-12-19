@@ -1,0 +1,11 @@
+# Environment and isolation
+
+Use a trusted clean checkout and a separate reviewed candidate. The test commands and native targets compile code from the selected checkouts. Check local changes first. Do not stash, discard or publish user changes. Native builds select committed HEAD and reject dirty trees. Keep the skill in the driving checkout. Use separate clean trees for inputs when the skill is under development.
+
+The smoke host uses FreshApp, isolated settings and temporary directories. Native comparisons require Apple silicon macOS, clang, the matching .NET 11 SDK, restored platform dependencies and a 2× screen. The probes expect a Metal desktop. Confirm that the display fits the required window and that capture permission already exists before running screen probes. Record the unavailable capability and skip if absent. No software fallback, permission changes, keep-awake tricks, user profile access or input to other apps.
+
+The native building script extracts a clean source archive under the output directory. It uses a dedicated startup object and disables ordinary build analyzers for that instrumented build. Run a normal analyzer-enabled Release build separately. Source and output pins cover each probe and its dependencies. Do not copy any native binaries into the skill. The harness uses synthetic ACP, disposable directories and per-run in-memory services. Only the run's own window receives events.
+
+The desktop must be available for exclusive foreground testing. Prepare builds in parallel only outside timed runs. Verify lock and occlusion separately. The console check cannot prove the window is unobstructed. The native runner serializes captures with an advisory lock, stops on lock or unknown console state and retains evidence. It waits for or terminates only its own child and cleans the temporary home. No global cleanup command is necessary. Never delete a checkout, another job's data or retained evidence as part of teardown.
+
+The recipes use newly generated deterministic stand-ins for future runs. Keep their checksums. Compare like fixtures within the new cohort. The archive adapter uses the original measurements, not those generated stand-ins. Keep raw evidence private and outside commits.

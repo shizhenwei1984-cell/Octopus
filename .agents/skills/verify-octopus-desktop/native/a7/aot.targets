@@ -1,0 +1,9 @@
+<Project>
+  <PropertyGroup Condition="'$(MSBuildProjectName)' == 'Octopus.App'">
+    <StartupObject>Octopus.App.Tests.DesktopE2EHarness</StartupObject>
+  </PropertyGroup>
+  <ItemGroup Condition="'$(MSBuildProjectName)' == 'Octopus.App'">
+    <!-- Zero replacement of production controllers, registry, MarkdownView, or views. -->
+    <Compile Include="$(MSBuildThisFileDirectory)MetalHost.cs;$(MSBuildThisFileDirectory)FakeAcp.cs;$(MSBuildProjectDirectory)/../../tests/Octopus.App.Tests/Fakes.cs;$(MSBuildProjectDirectory)/../../tests/Octopus.App.Tests/FakeLanguageServerManager.cs" />
+  </ItemGroup>
+</Project>

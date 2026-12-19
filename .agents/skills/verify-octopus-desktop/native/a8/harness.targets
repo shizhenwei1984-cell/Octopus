@@ -1,0 +1,9 @@
+<Project>
+  <PropertyGroup Condition="'$(MSBuildProjectName)' == 'Octopus.App.Tests'">
+    <StartupObject>Octopus.App.Tests.NativeA8Harness</StartupObject>
+    <GenerateProgramFile>false</GenerateProgramFile>
+  </PropertyGroup>
+  <ItemGroup Condition="'$(MSBuildProjectName)' == 'Octopus.App.Tests'">
+    <Compile Include="$(MSBuildThisFileDirectory)NativeA8Harness.cs"/>
+  </ItemGroup>
+</Project>

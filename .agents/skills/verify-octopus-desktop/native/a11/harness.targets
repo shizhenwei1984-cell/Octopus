@@ -1,0 +1,9 @@
+<Project>
+  <PropertyGroup Condition="'$(MSBuildProjectName)' == 'Octopus.App.Tests'">
+    <StartupObject>Octopus.App.Tests.DesktopE2EHarness</StartupObject>
+    <GenerateProgramFile>false</GenerateProgramFile>
+  </PropertyGroup>
+  <ItemGroup Condition="'$(MSBuildProjectName)' == 'Octopus.App.Tests'">
+    <Compile Include="$(MSBuildThisFileDirectory)DesktopE2EHarness.cs"/>
+  </ItemGroup>
+</Project>
